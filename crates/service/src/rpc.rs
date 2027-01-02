@@ -34,20 +34,20 @@ use ot_api::domain::{
     PlanId, PlanIssueLink, PlanMessage, PlanPatch, PlanRun, PlanSort, PlanTag, ProjectAction,
     ProjectActionId, ProjectActionPatch, ProjectConfig, ProjectFolder, ProjectFolderId,
     ProjectFolderKind, ProjectId, ProjectPatch, ProjectWorktreeDefaults, PublishedRepository,
-    PullRequestCapabilities, PullRequestDetail, PullRequestFilter, PullRequestSearch,
-    PullRequestSort, PullRequestSortOrder, PullRequestStack, PullRequestViewId, PullRequestWrite,
-    QuestionAnswers, QuestionAttachments, RemoteOwner, RemoteRepository, Repository, RepositoryId,
-    RepositoryPatch, RepositoryPullRequest, RepositoryRule, RepositoryRuleId, RepositoryScopes,
-    ResolvedCheckout, ResolvedLoopCommands, ResolvedSetting, ReviewGuide, ReviewVerdict, RuleSpec,
-    RunId, RunMcpServer, RunSkill, RunStatus, SavedPullRequestView, ScopedSetting, SearchResults,
-    SearchSource, SessionId, SettingInspection, SettingKey, SettingsScope, SkillCallEntry,
-    SkillCallPath, SkillName, SkillScope, SkillUsageFilter, SkillUsageWindow, SkillVisibility,
-    StackActionResult, Task, TaskDraft, TaskId, TaskOutcomeSummary, TaskPatch, ThreadModeDefaults,
-    TurnEdit, TurnStatus, UnixMillis, UsageConsent, UsageConsentKind, UsageModelPricing,
-    UsagePrice, UsageRange, UsageSource, UsageSourceId, ViewedFile, WhenBusy, WorkArtifact,
-    WorkSession, WorkStatus, WorkspaceImport, WorktreeCommandKind, WorktreeCommands,
-    WorktreeRequest, WorktreeSettingsPatch, activity_window, derive_title, describe_in_zone,
-    prompt_length_refusal,
+    PullRequestCapabilities, PullRequestDetail, PullRequestFilesPage, PullRequestFilter,
+    PullRequestSearch, PullRequestSort, PullRequestSortOrder, PullRequestStack, PullRequestViewId,
+    PullRequestWrite, QuestionAnswers, QuestionAttachments, RemoteOwner, RemoteRepository,
+    Repository, RepositoryId, RepositoryPatch, RepositoryPullRequest, RepositoryRule,
+    RepositoryRuleId, RepositoryScopes, ResolvedCheckout, ResolvedLoopCommands, ResolvedSetting,
+    ReviewGuide, ReviewVerdict, RuleSpec, RunId, RunMcpServer, RunSkill, RunStatus,
+    SavedPullRequestView, ScopedSetting, SearchResults, SearchSource, SessionId, SettingInspection,
+    SettingKey, SettingsScope, SkillCallEntry, SkillCallPath, SkillName, SkillScope,
+    SkillUsageFilter, SkillUsageWindow, SkillVisibility, StackActionResult, Task, TaskDraft,
+    TaskId, TaskOutcomeSummary, TaskPatch, ThreadModeDefaults, TurnEdit, TurnStatus, UnixMillis,
+    UsageConsent, UsageConsentKind, UsageModelPricing, UsagePrice, UsageRange, UsageSource,
+    UsageSourceId, ViewedFile, WhenBusy, WorkArtifact, WorkSession, WorkStatus, WorkspaceImport,
+    WorktreeCommandKind, WorktreeCommands, WorktreeRequest, WorktreeSettingsPatch, activity_window,
+    derive_title, describe_in_zone, prompt_length_refusal,
 };
 use ot_api::domain::{
     AnsweredBy, CommandQuestion, ResolvedWorktreeSettings, WebhookConfig, WebhookDelivery,
@@ -83,14 +83,14 @@ use ot_api::{
     SessionImportProgress, SessionImportRequest, SessionImportScan, SessionSettings, SessionTarget,
     SessionToolCall, SettingEntry, SettingsOverrides, SkillCatalog, SkillFileComparison,
     SkillFolder, SkillUsageDetail, SkillUsageSummary, SourceControlStatus, StorageReclaimed,
-    StorageUsage, TerminalForeground, TerminalId, TerminalScreenText, TerminalSearchResult,
-    TerminalSummary, TerminalUrlTarget, TextGenConfig, TextGenState, TextGenTest, TextGenUpdate,
-    TurnSettings, UpdateStatus, UsageDays, UsageLimits, UsageSourceDraft, UsageSourceTest,
-    UsageSummary, Uuid, WakeSetting, WakeSettingUpdate, WebhookRelayStatus, WebhookRelayUpdate,
-    WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreePrepared, WorktreeRemoval,
-    WorktreeSettingsState, automation_runs_limit, chat_page_limit, chat_turns_limit,
-    cleanup_log_limit, feed_page_limit, id_resolve_limit, item_resolve_ids, plan_page_limit,
-    skill_calls_limit,
+    StorageSummary, StorageUsage, TerminalForeground, TerminalId, TerminalScreenText,
+    TerminalSearchResult, TerminalSummary, TerminalUrlTarget, TextGenConfig, TextGenState,
+    TextGenTest, TextGenUpdate, TurnSettings, UpdateStatus, UsageDays, UsageLimits,
+    UsageSourceDraft, UsageSourceTest, UsageSummary, Uuid, WakeSetting, WakeSettingUpdate,
+    WebhookRelayStatus, WebhookRelayUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent,
+    WorktreePrepared, WorktreeRemoval, WorktreeSettingsState, automation_runs_limit,
+    chat_page_limit, chat_turns_limit, cleanup_log_limit, feed_page_limit, id_resolve_limit,
+    item_resolve_ids, plan_page_limit, skill_calls_limit,
 };
 use ot_api::{
     AutomationField, FieldError, ItemSourceInfo, ItemTestResult, RunSubjectName, WebhookCreated,
@@ -2267,6 +2267,13 @@ impl OtApiServer for Service {
     async fn themes_clear_default(&self) -> RpcResult<()> {
         self.theme_writer("clear the default theme")?;
         self.themes_blocking(|themes| themes.clear_default()).await
+    }
+
+    async fn storage_summary(&self) -> RpcResult<StorageSummary> {
+        if matches!(self.caller, Caller::Anonymous) {
+            return Err(ApiError::Forbidden("not authenticated".to_owned()).into());
+        }
+        Service::storage_summary(self).await
     }
 
     async fn storage_usage(&self) -> RpcResult<StorageUsage> {
@@ -7311,7 +7318,7 @@ impl OtApiServer for Service {
             .set_setting(scope, key, &value)
             .await
             .map_err(store_error)?;
-        self.drop_issue_candidates_for(scope, key);
+        self.drop_issue_candidates_for(scope, key).await;
         self.on_setting_changed(key).await;
         self.setting_entry(scope, key).await
     }
@@ -7326,7 +7333,7 @@ impl OtApiServer for Service {
             .clear_setting(scope, key)
             .await
             .map_err(store_error)?;
-        self.drop_issue_candidates_for(scope, key);
+        self.drop_issue_candidates_for(scope, key).await;
         self.on_setting_changed(key).await;
         self.setting_entry(scope, key).await
     }
@@ -7363,8 +7370,22 @@ impl OtApiServer for Service {
         &self,
         repository_id: RepositoryId,
         number: u64,
+        files: Option<bool>,
     ) -> RpcResult<PullRequestDetail> {
-        Self::pull_requests_get(self, repository_id, number).await
+        if files == Some(false) {
+            Self::pull_requests_get(self, repository_id, number).await
+        } else {
+            self.pull_request_in_full(repository_id, number).await
+        }
+    }
+
+    async fn pull_requests_files(
+        &self,
+        repository_id: RepositoryId,
+        number: u64,
+        cursor: Option<String>,
+    ) -> RpcResult<PullRequestFilesPage> {
+        Self::pull_requests_files(self, repository_id, number, cursor).await
     }
 
     async fn pull_requests_capabilities(
@@ -7925,7 +7946,7 @@ impl OtApiServer for Service {
             .map_err(store_error)?;
         if let Some(key) = key {
             for scope in &cleared {
-                self.drop_issue_candidates_for(*scope, key);
+                self.drop_issue_candidates_for(*scope, key).await;
             }
             self.on_setting_changed(key).await;
         }

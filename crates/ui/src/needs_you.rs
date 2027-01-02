@@ -221,6 +221,9 @@ fn PermissionRequest(view: NeedsYouPermissionView) -> Element {
                     span { class: "caption perm-waiting", role: "timer", "{view.waiting_label}" }
                 }
             }
+            if !view.tool_name.is_empty() {
+                crate::chat::RawToolName { name: view.tool_name.clone() }
+            }
             if !view.command.is_empty() {
                 pre { class: "perm-summary mono", "{view.command}" }
             }

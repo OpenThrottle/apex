@@ -87,6 +87,7 @@ impl Rig {
             .arg("--model-dir")
             .arg(dir.path().join("no-model"))
             .args(["--forge", "fake"])
+            .env("OT_FAKE_PULL_REQUESTS", dir.path().join("pulls.json"))
             .env("OT_CLAUDE_BIN", &agent)
             .env("GIT_AUTHOR_NAME", "t")
             .env("GIT_AUTHOR_EMAIL", "t@example.com")
@@ -178,7 +179,7 @@ impl Rig {
     async fn pull_state(&self, number: u64) -> anyhow::Result<Value> {
         Ok(serde_json::to_value(
             self.direct
-                .pull_requests_get(self.repository, number)
+                .pull_requests_get(self.repository, number, Some(false))
                 .await?,
         )?["state"]
             .clone())
@@ -568,6 +569,93 @@ async fn a_merge_below_full_access_asks_and_a_decline_merges_nothing() -> anyhow
 }
 
 #[tokio::test]
+async fn a_part_the_forge_did_not_give_is_said_and_not_taken_for_empty() -> anyhow::Result<()> {
+    let rig = Rig::start().await?;
+    std::fs::write(
+        rig._dir.path().join("pulls.json"),
+        r#"{"missing": {"diff": "HTTP 406: maximum number of files (300) too_large",
+            "checks": "HTTP 502: Bad Gateway", "reviewThreads": "HTTP 502: Bad Gateway"}}"#,
+    )?;
+    let chat = rig.chat(ChatAccess::Supervised).await?;
+    rig.direct
+        .chat_send(Some(chat), "work on it".to_owned(), None, None, None)
+        .await?;
+    let mcp = rig.mcp(Some(chat), None).await?;
+    let peer = mcp.peer();
+    let args = json!({ "repositoryId": rig.repository.to_string(), "number": 14 });
+
+    let one = call(peer, "get_pull_request", args.clone()).await?;
+    let text = text_of(&one);
+    ensure!(text.contains("the checks could not be read"), "{text}");
+    let data = one.structured_content.context("no data")?;
+    ensure!(data["checks"].is_null(), "{data}");
+    ensure!(
+        data["missing"].as_array().map(Vec::len) == Some(3),
+        "{data}"
+    );
+
+    let diff = call(peer, "get_pull_request_diff", args.clone()).await?;
+    let text = text_of(&diff);
+    ensure!(
+        text.starts_with("The diff could not be read: This pull request changes too many files"),
+        "{text}"
+    );
+    let data = diff.structured_content.context("no data")?;
+    ensure!(data["diffMissing"].is_string(), "{data}");
+    ensure!(data["files"][0]["path"] == "src/main.rs", "{data}");
+
+    let threads = call(peer, "get_pull_request_threads", args).await?;
+    let text = text_of(&threads);
+    ensure!(
+        text.contains("the review threads could not be read") && !text.contains("0 review threads"),
+        "{text}"
+    );
+
+    // The card of a merge says it to the user too.
+    let merge = {
+        let (peer, repo) = (peer.clone(), rig.repository.to_string());
+        tokio::spawn(async move {
+            call(
+                &peer,
+                "merge_pull_request",
+                json!({ "repositoryId": repo, "number": 14, "method": "squash", "title": "Land it" }),
+            )
+            .await
+        })
+    };
+    let ChatWait::AwaitingInput { turn, input } = wait_for_chat(
+        &rig.direct,
+        chat,
+        None,
+        Duration::from_secs(30),
+        Duration::from_millis(100),
+    )
+    .await?
+    else {
+        bail!("no card was raised");
+    };
+    let asked = serde_json::to_string(&input.event)?;
+    ensure!(
+        asked.contains("could not be read: the checks, the diff and the review threads")
+            || asked.contains("could not be read: the diff, the review threads and the checks"),
+        "{asked}"
+    );
+    rig.direct
+        .chat_permission_respond(
+            chat,
+            turn.id,
+            input.request_id,
+            PermissionChoice::Deny,
+            None,
+            None,
+        )
+        .await?;
+    merge.await??;
+    mcp.cancel().await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_merge_with_nobody_to_ask_merges_nothing() -> anyhow::Result<()> {
     let rig = Rig::start().await?;
     let repo = rig.repository.to_string();
@@ -617,5 +705,52 @@ async fn the_toolset_can_be_turned_off() -> anyhow::Result<()> {
         }
         mcp.cancel().await?;
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_large_pull_request_is_read_whole_or_says_what_is_left_out() -> anyhow::Result<()> {
+    let rig = Rig::start().await?;
+    let mcp = rig.mcp(None, Some("pullrequests")).await?;
+    let peer = mcp.peer();
+    let script = |text: &str| std::fs::write(rig._dir.path().join("pulls.json"), text);
+    let target = json!({ "repositoryId": rig.repository.to_string(), "number": 15 });
+
+    // More than one page: every file is there.
+    script(r#"{"files": 485}"#)?;
+    let diff = ok(peer, "get_pull_request_diff", target.clone()).await?;
+    ensure!(diff["files"].as_array().map(Vec::len) == Some(485));
+    ensure!(diff.get("filesLeftOut").is_none());
+    let omitted = diff["files"]
+        .as_array()
+        .and_then(|files| files.iter().find(|file| file["path"] == "assets/logo.png"))
+        .context("the binary file")?;
+    ensure!(omitted["patchOmitted"].is_string() && omitted["url"].is_string());
+
+    // A page that fails: the files before it, and how many they are not.
+    script(r#"{"files": 1234, "filesFailPage": 3}"#)?;
+    // A push drops what was read of the commit before it.
+    ok(
+        peer,
+        "comment_on_pull_request",
+        json!({ "repositoryId": rig.repository.to_string(), "number": 15, "body": "/fake-push" }),
+    )
+    .await?;
+    let result = call(peer, "get_pull_request_diff", target.clone()).await?;
+    ensure!(
+        text_of(&result).contains("Not every file is here: only 200 of the 1234 files were read"),
+        "{}",
+        text_of(&result)
+    );
+    let one = ok(peer, "get_pull_request", target).await?;
+    ensure!(one["changedFiles"] == 1234, "{one}");
+    ensure!(one["filesLeftOut"].is_string(), "{one}");
+    let missing = err(
+        peer,
+        "get_pull_request_diff",
+        json!({ "repositoryId": rig.repository.to_string(), "number": 15, "path": "nope.rs" }),
+    )
+    .await?;
+    ensure!(missing.contains("not every file was read"), "{missing}");
     Ok(())
 }

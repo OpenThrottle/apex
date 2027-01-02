@@ -99,6 +99,7 @@ use crate::search::DEBOUNCE as FILTER_DEBOUNCE;
 use crate::snooze::{self, SnoozeDialogView, SnoozePreset, SnoozePresetView, is_snoozed};
 use crate::stepper::StepDirection;
 use crate::toasts::{RetryTarget, Toast};
+use crate::tool_name::tool_label;
 
 /// How long a deleted chat can be brought back.
 pub const UNDO_WINDOW: Duration = Duration::from_secs(5);
@@ -1653,8 +1654,8 @@ pub(crate) fn row_summary(item: &ChatListItem, state: ChatRowState) -> RowSummar
             // A tool prompt, or the thread waits on one a delegated thread asked.
             let tool = activity.and_then(|a| a.tool.clone());
             let line = match (tool, text.is_empty()) {
-                (Some(tool), true) => tool,
-                (Some(tool), false) => format!("{tool} · {text}"),
+                (Some(tool), true) => tool_label(&tool),
+                (Some(tool), false) => format!("{} · {text}", tool_label(&tool)),
                 (None, _) => text,
             };
             let action = if item.attention == ChatAttention::NeedsInput {

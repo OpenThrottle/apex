@@ -18,7 +18,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use jsonrpsee::core::RpcResult;
 use ot_api::domain::{ChatId, DEFAULT_LOG_RETENTION_DAYS, SettingKey, SettingsScope};
@@ -104,8 +104,16 @@ fn today() -> jiff::civil::Date {
 }
 
 fn captures(chats: &Path) -> Vec<Capture> {
+    captures_until(chats, None).0
+}
+
+/// [`captures`], and whether it stopped at `until` with threads left to look at.
+fn captures_until(chats: &Path, until: Option<Instant>) -> (Vec<Capture>, bool) {
     let mut found = Vec::new();
     for chat in entries(chats) {
+        if until.is_some_and(|until| Instant::now() >= until) {
+            return (found, true);
+        }
         let Some(chat_id) = chat
             .file_name()
             .to_str()
@@ -140,7 +148,7 @@ fn captures(chats: &Path) -> Vec<Capture> {
             });
         }
     }
-    found
+    (found, false)
 }
 
 /// The files of `captures` last written more than `days` days before `now`; none for `None`.
@@ -171,7 +179,9 @@ fn days_of(value: &serde_json::Value) -> Option<u32> {
     value.as_u64().and_then(|days| u32::try_from(days).ok())
 }
 
-async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> RpcResult<T> {
+pub(crate) async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> RpcResult<T> {
     tokio::task::spawn_blocking(work)
         .await
         .map_err(|err| ApiError::Internal(err.to_string()).into())
@@ -201,12 +211,13 @@ impl Service {
         })
     }
 
-    /// The bytes `otd`'s log files and its captures take.
-    pub(crate) async fn retained_bytes(&self) -> RpcResult<(u64, u64)> {
+    /// The bytes `otd`'s log files take, then its captures' and whether `until` cut those short.
+    pub(crate) async fn retained_bytes(&self, until: Instant) -> RpcResult<(u64, (u64, bool))> {
         let (logs, chats) = (self.config.log_dir.clone(), self.chats_folder());
         blocking(move || {
             let logs = logs.map_or(0, |dir| log_files(&dir).iter().map(|f| f.bytes).sum());
-            (logs, captures(&chats).iter().map(|f| f.bytes).sum())
+            let (captures, cut) = captures_until(&chats, Some(until));
+            (logs, (captures.iter().map(|f| f.bytes).sum(), cut))
         })
         .await
     }

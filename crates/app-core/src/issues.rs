@@ -223,8 +223,8 @@ pub enum IssuesInput {
     ToggleHiddenComment {
         comment_id: String,
     },
-    /// Open a picker ([`IssueControlView::kind`]): it shows the kept candidates and reads them
-    /// again behind them.
+    /// Open a picker ([`IssueControlView::kind`]): it shows the kept candidates and asks the
+    /// daemon for its own.
     OpenPicker {
         kind: IssuePickerKind,
     },
@@ -244,6 +244,8 @@ pub enum IssuesInput {
     TogglePickerHighlighted,
     /// "Clear" in a single-select picker, or uncheck everything.
     ClearPicker,
+    /// "Refresh" or "Try again" in the open picker: ask the tracker for its list now.
+    RefreshPicker,
     /// Close the open picker (Escape, a click outside, "Done"): apply what changed.
     ClosePicker,
     /// "Assign yourself", on the issue or in the assignee picker.
@@ -478,8 +480,7 @@ pub enum Event {
         token: u64,
         result: Result<PlanId, ClientFailure>,
     },
-    /// A picker's candidates were read (`refresh` echoes the effect: an open picker's read, as
-    /// against the quiet one that decides whether the type and milestone controls exist).
+    /// A picker's candidates were read (`refresh` echoes the effect: the user asked for them).
     CandidatesLoaded {
         repository_id: RepositoryId,
         kind: IssueCandidateKind,
@@ -1354,6 +1355,11 @@ impl IssuesScreen {
                 form.token = None;
             }
         }
+    }
+
+    /// A tracker or its login changed: what the pickers keep may be another one's.
+    pub(crate) fn forget_candidates(&mut self) {
+        self.kept.forget_lists();
     }
 
     /// The repository shown, if any.
@@ -2511,6 +2517,7 @@ impl IssuesScreen {
             | IssuesInput::ClearPicker
             | IssuesInput::ClosePicker
             | IssuesInput::AssignYourself
+            | IssuesInput::RefreshPicker
             | IssuesInput::SetDuplicateDraft { .. }
             | IssuesInput::SubmitDuplicate
             | IssuesInput::CancelDuplicate) => self.picker_input(input),
@@ -5062,7 +5069,7 @@ mod tests {
     }
 
     #[test]
-    fn opening_a_picker_shows_the_kept_list_and_reads_it_again_behind_it() {
+    fn opening_a_picker_shows_the_kept_list_and_asks_the_daemon_for_its_own() {
         let mut rig = Rig::new();
         rig.open("106");
         rig.asked.clear();
@@ -5074,7 +5081,7 @@ mod tests {
             effects.as_slice(),
             [Effect::LoadIssueCandidates {
                 kind: IssueCandidateKind::Users,
-                refresh: true,
+                refresh: false,
                 ..
             }]
         ));
@@ -5099,17 +5106,139 @@ mod tests {
             "GitHub takes several assignees"
         );
 
-        // Closing and opening again: the kept list is there at once, and refreshed again.
+        // Closing and opening again: the kept list is there at once, and the tracker is left alone.
         rig.input(IssuesInput::ClosePicker);
         let effects = rig.screen.update(Event::Input(IssuesInput::OpenPicker {
             kind: IssuePickerKind::Assignees,
         }));
         let picker = rig.screen.view().picker.expect("open");
-        assert!(picker.loading && picker.picker.rows.len() == 3);
+        assert!(!picker.loading && picker.can_refresh && picker.picker.rows.len() == 3);
+        assert!(matches!(
+            effects.as_slice(),
+            [Effect::LoadIssueCandidates { refresh: false, .. }]
+        ));
+
+        // "Refresh" asks the tracker, without waiting for that read, once.
+        let refresh = rig.screen.update(Event::Input(IssuesInput::RefreshPicker));
+        assert!(matches!(
+            refresh.as_slice(),
+            [Effect::LoadIssueCandidates { refresh: true, .. }]
+        ));
+        assert!(
+            rig.screen
+                .update(Event::Input(IssuesInput::RefreshPicker))
+                .is_empty()
+        );
+        rig.run(effects);
+        let picker = rig.screen.view().picker.expect("open");
+        assert!(picker.loading && !picker.can_refresh, "still refreshing");
+        rig.run(refresh);
+        assert!(!rig.screen.view().picker.expect("open").loading);
+    }
+
+    fn people(rig: &mut Rig, refresh: bool, result: Result<&[&str], &str>) -> Vec<Effect> {
+        rig.screen.update(Event::CandidatesLoaded {
+            repository_id: rig.apex,
+            kind: IssueCandidateKind::Users,
+            refresh,
+            result: result
+                .map(|logins| {
+                    IssueCandidates::Users(
+                        logins
+                            .iter()
+                            .map(|l| ot_client::domain::IssueUser::named(*l))
+                            .collect(),
+                    )
+                })
+                .map_err(|why| ClientFailure::new(FailureKind::Invalid, why)),
+        })
+    }
+
+    #[test]
+    fn people_that_cannot_be_read_say_why_in_the_picker() {
+        let mut rig = Rig::new();
+        let open = Event::Input(IssuesInput::OpenPicker {
+            kind: IssuePickerKind::FilterAssignee,
+        });
+        rig.screen.update(open.clone());
+        let picker = rig.screen.view().picker.expect("open");
+        assert!(picker.loading && picker.picker.empty_message.is_none());
+
+        let why = "invalid input: Linear: Query too complex";
+        assert!(people(&mut rig, false, Err(why)).is_empty(), "no toast");
+        let picker = rig.screen.view().picker.expect("open");
+        assert_eq!(
+            picker.error.as_deref(),
+            Some("Could not read the people you can assign: Linear: Query too complex")
+        );
+        assert_eq!(picker.picker.empty_message, None);
+        assert_eq!(picker.retry_label, "Try again");
+
+        // Try again, and the people are there.
+        let effects = rig.screen.update(Event::Input(IssuesInput::RefreshPicker));
         assert!(matches!(
             effects.as_slice(),
             [Effect::LoadIssueCandidates { refresh: true, .. }]
         ));
+        let picker = rig.screen.view().picker.expect("open");
+        assert!(picker.loading && picker.error.is_none());
+        people(&mut rig, true, Ok(&["alice"]));
+        let picker = rig.screen.view().picker.expect("open");
+        assert!(picker.error.is_none() && picker.picker.rows.len() == 1);
+
+        // A refresh that fails says so and leaves them.
+        rig.screen.update(Event::Input(IssuesInput::RefreshPicker));
+        assert!(people(&mut rig, true, Err(why)).is_empty(), "no toast");
+        let picker = rig.screen.view().picker.expect("open");
+        assert!(picker.error.is_some() && picker.picker.rows.len() == 1);
+        // Opening again starts without the message.
+        rig.screen.update(Event::Input(IssuesInput::ClosePicker));
+        rig.screen.update(open);
+        assert!(rig.screen.view().picker.expect("open").error.is_none());
+
+        // A list that is really empty says that.
+        people(&mut rig, false, Ok(&[]));
+        let picker = rig.screen.view().picker.expect("open");
+        assert_eq!(
+            picker.picker.empty_message.as_deref(),
+            Some("Nothing to choose from")
+        );
+    }
+
+    #[test]
+    fn a_read_the_daemon_could_not_be_asked_for_leaves_the_people() {
+        let mut rig = Rig::new();
+        let open = Event::Input(IssuesInput::OpenPicker {
+            kind: IssuePickerKind::FilterAssignee,
+        });
+        rig.screen.update(open);
+        people(&mut rig, false, Ok(&["alice"]));
+        let late = rig.screen.update(Event::CandidatesLoaded {
+            repository_id: rig.apex,
+            kind: IssueCandidateKind::Users,
+            refresh: false,
+            result: Err(ClientFailure::new(FailureKind::TimedOut, "no answer")),
+        });
+        let picker = rig.screen.view().picker.expect("open");
+        assert!(late.is_empty() && picker.error.is_none() && picker.picker.rows.len() == 1);
+    }
+
+    #[test]
+    fn people_of_another_tracker_or_login_are_not_shown() {
+        let mut rig = Rig::new();
+        let open = Event::Input(IssuesInput::OpenPicker {
+            kind: IssuePickerKind::FilterAssignee,
+        });
+        let rows = |rig: &Rig| rig.screen.view().picker.expect("open").picker.rows.len();
+        rig.screen.update(open.clone());
+        people(&mut rig, false, Ok(&["alice"]));
+        assert_eq!(rows(&rig), 1);
+        // The daemon keeps none of this tracker's: the ones held are the last one's.
+        people(&mut rig, false, Err("Linear is not connected"));
+        assert_eq!(rows(&rig), 0);
+        people(&mut rig, false, Ok(&["alice"]));
+        rig.screen.forget_candidates();
+        assert_eq!(rows(&rig), 0);
     }
 
     #[test]

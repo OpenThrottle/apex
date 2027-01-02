@@ -946,6 +946,16 @@ async fn listing_reports_state_size_and_the_run_of_each_worktree() -> anyhow::Re
     assert_eq!(sizes.len(), 2);
     assert!(sizes[0].bytes.is_some_and(|b| b > 0) && !sizes[0].capped);
     assert_eq!(sizes[1].bytes, None, "a folder that is gone has no size");
+
+    // One time limit for all the walks: once it is over, every folder left is a lower bound.
+    let folders = automation_worktrees::folders(&w.store).await?;
+    assert_eq!(folders.len(), 4);
+    let walk = |until| automation_worktrees::walk_sizes(&folders, usize::MAX, until);
+    let now = std::time::Instant::now();
+    let exact = walk(now + std::time::Duration::from_secs(60));
+    assert_eq!(exact.iter().flatten().filter(|size| !size.1).count(), 3);
+    assert_eq!(exact.iter().flatten().count(), 3, "one folder is gone");
+    assert!(walk(now).iter().flatten().all(|size| *size == (0, true)));
     Ok(())
 }
 

@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT tracker, people, read_at FROM issue_people WHERE repository_id = ?1",
+  "describe": {
+    "columns": [
+      {
+        "name": "tracker",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "issue_people",
+            "name": "tracker"
+          }
+        }
+      },
+      {
+        "name": "people",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "issue_people",
+            "name": "people"
+          }
+        }
+      },
+      {
+        "name": "read_at",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "issue_people",
+            "name": "read_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "c23cfa4822699ae576d07e9867a68bfa30d805d8c76b88219303dea0a12d1bb7"
+}

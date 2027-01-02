@@ -48,6 +48,7 @@ use crate::conversation::{
 use crate::effect::Effect;
 use crate::run_question::{self, CommandQuestionView, OpenRunQuestion, needs_you_label};
 use crate::stepper::StepDirection;
+use crate::tool_name::tool_label;
 
 /// The key that steps to the next one that needs you.
 pub const NEXT_KEY: &str = "N";
@@ -751,8 +752,8 @@ fn row_line(item: &ChatListItem) -> String {
         .activity
         .as_ref()
         .map(|a| match (&a.tool, a.text.is_empty()) {
-            (Some(tool), true) => tool.clone(),
-            (Some(tool), false) => format!("{tool} · {}", a.text),
+            (Some(tool), true) => tool_label(tool),
+            (Some(tool), false) => format!("{} · {}", tool_label(tool), a.text),
             (None, _) => a.text.clone(),
         })
         .unwrap_or_default()
@@ -817,6 +818,7 @@ fn request_view(
             let view = NeedsYouPermissionView {
                 request_id: request_id.clone(),
                 title: card.title,
+                tool_name: card.tool_name,
                 command: permission_summary(tool, input, description.as_deref(), None),
                 why: card.why,
                 push_hooks: push_hooks_line(&pending.push_hooks),
@@ -1211,6 +1213,8 @@ pub struct NeedsYouPermissionView {
     pub request_id: String,
     /// "Run this command?".
     pub title: String,
+    /// The tool's exact name, when the title says it in words (`PermissionCardView::tool_name`).
+    pub tool_name: String,
     /// What it would do: the command, the file or the address.
     pub command: String,
     /// One line on why it waits.

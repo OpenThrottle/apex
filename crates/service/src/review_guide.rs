@@ -2,7 +2,7 @@
 //! an ordered tour of its hunks, kept with the head commit it was written for.
 //!
 //! ```text
-//! pullRequests.generateGuide ── pullRequests.get ──▶ numbered diff ──▶ agent ──▶ JSON
+//! pullRequests.generateGuide ── every file read ──▶ numbered diff ──▶ agent ──▶ JSON
 //!                                                                            │ steps naming no
 //!                                                                            ▼ real hunk dropped
 //!                                         store (per repository, number, head sha) ◀── ReviewGuide
@@ -39,8 +39,9 @@ fn cut(text: &str, max: usize) -> String {
     text.chars().take(max).collect()
 }
 
-/// The message to the agent: the pull request and its diff, each file's hunks numbered from 1.
-pub(crate) fn request(detail: &PullRequestDetail) -> String {
+/// The message to the agent: the pull request and its diff, each file's hunks numbered from 1; and
+/// how many of its files the agent is not given the whole diff of.
+pub(crate) fn request(detail: &PullRequestDetail) -> (String, usize) {
     let mut out = format!(
         "Write the review guide for pull request #{}.\n\n<material>\n",
         detail.number
@@ -56,13 +57,19 @@ pub(crate) fn request(detail: &PullRequestDetail) -> String {
             cut(description.trim(), DESCRIPTION_MAX_CHARS)
         ));
     }
+    let mut uncovered = files_total(detail).saturating_sub(detail.files.len());
+    if let Some(why) = &detail.files_left_out {
+        out.push_str(&format!("\nNot every file is below: {why}\n"));
+    }
     let mut left = DIFF_MAX_CHARS;
     for file in &detail.files {
         let Some(patch) = file.patch.as_deref().filter(|p| !p.trim().is_empty()) else {
+            uncovered += usize::from(file.patch_omitted.is_some());
             out.push_str(&format!("\n### {} (no diff given)\n", file.path));
             continue;
         };
         if left == 0 {
+            uncovered += 1;
             out.push_str(&format!(
                 "\n### {} (left out: the diff is large)\n",
                 file.path
@@ -71,7 +78,8 @@ pub(crate) fn request(detail: &PullRequestDetail) -> String {
         }
         out.push_str(&format!("\n### {}\n", file.path));
         let mut hunk = 0;
-        for line in patch.lines() {
+        let mut lines = patch.lines().peekable();
+        while let Some(line) = lines.next() {
             if line.starts_with("@@") {
                 hunk += 1;
                 out.push_str(&format!("[hunk {hunk}] "));
@@ -80,14 +88,37 @@ pub(crate) fn request(detail: &PullRequestDetail) -> String {
             left = left.saturating_sub(line.chars().count() + 1);
             out.push_str(&line);
             out.push('\n');
-            if left == 0 {
+            if left == 0 && lines.peek().is_some() {
+                uncovered += 1;
                 out.push_str("[the rest of this diff is left out]\n");
                 break;
             }
         }
     }
     out.push_str("</material>");
-    out
+    (out, uncovered)
+}
+
+/// How many files the pull request changes, whether or not all were read.
+fn files_total(detail: &PullRequestDetail) -> usize {
+    detail
+        .changed_files
+        .and_then(|count| usize::try_from(count).ok())
+        .unwrap_or(0)
+        .max(detail.files.len())
+}
+
+/// The guide's summary, saying how many files the agent did not see all of.
+fn with_uncovered(summary: String, detail: &PullRequestDetail, uncovered: usize) -> String {
+    if uncovered == 0 {
+        return summary;
+    }
+    let total = files_total(detail);
+    let note = format!(
+        "This guide does not cover {uncovered} of the {total} files, or only in part: the change \
+         is too large, or they have no diff."
+    );
+    format!("{summary} {note}").trim().to_owned()
 }
 
 #[derive(Deserialize)]
@@ -182,7 +213,7 @@ impl Service {
     ) -> RpcResult<ReviewGuide> {
         let invalid =
             |why: String| -> jsonrpsee::types::ErrorObjectOwned { ApiError::Invalid(why).into() };
-        let detail = self.pull_requests_get(repository_id, number).await?;
+        let detail = self.pull_request_in_full(repository_id, number).await?;
         let head = detail
             .head
             .as_ref()
@@ -191,6 +222,11 @@ impl Service {
             .ok_or_else(|| {
                 invalid("the forge did not say which commit the pull request is at".to_owned())
             })?;
+        if let Some(why) = detail.diff_missing() {
+            return Err(invalid(format!(
+                "no guide written, as the diff could not be read: {why}"
+            )));
+        }
         if detail.files.iter().all(|f| f.patch.is_none()) {
             return Err(invalid(
                 "the forge gave no diff for this pull request to write a guide from".to_owned(),
@@ -201,10 +237,11 @@ impl Service {
             .await
             .map_err(|why| invalid(format!("no guide written: {why}")))?;
         let kind = TextKind::ReviewGuide;
+        let (user, uncovered) = request(&detail);
         let prompt = Prompt {
             kind,
             system: kind.instructions().to_owned(),
-            user: request(&detail),
+            user,
         };
         let answer = tokio::time::timeout(TIMEOUT, generator.complete(&prompt))
             .await
@@ -223,7 +260,7 @@ impl Service {
             number,
             head_sha: head,
             generator: generator.label(),
-            summary,
+            summary: with_uncovered(summary, &detail, uncovered),
             steps,
             created_at: UnixMillis::now(),
         };
@@ -261,11 +298,43 @@ mod tests {
 
     #[test]
     fn the_request_numbers_each_files_hunks() {
-        let text = request(&detail());
+        let (text, uncovered) = request(&detail());
+        assert_eq!(uncovered, 0);
         assert!(text.contains("### src/a.rs"));
         assert!(text.contains("[hunk 1] @@ -1,1 +1,2 @@"));
         assert!(text.contains("[hunk 2] @@ -9,1 +10,2 @@"));
         assert!(text.ends_with("</material>"));
+    }
+
+    #[test]
+    fn a_guide_says_how_many_files_it_leaves_out() {
+        let mut pull = detail();
+        let long = "+line\n".repeat(DIFF_MAX_CHARS / 6);
+        for path in ["b.rs", "c.rs"] {
+            pull.files.push(PullRequestFile {
+                path: path.to_owned(),
+                patch: Some(format!("@@ -1,1 +1,9 @@\n{long}")),
+                ..PullRequestFile::default()
+            });
+        }
+        pull.files.push(PullRequestFile {
+            path: "logo.png".to_owned(),
+            patch_omitted: Some("binary".to_owned()),
+            ..PullRequestFile::default()
+        });
+        pull.changed_files = Some(1234);
+        pull.files_left_out = Some("only 4 of the 1234 files were read".to_owned());
+        let (text, uncovered) = request(&pull);
+        assert!(text.contains("Not every file is below: only 4 of the 1234"));
+        assert!(text.contains("### c.rs (left out: the diff is large)"));
+        // All that were not read, the two past the limit and the one without a diff.
+        assert_eq!(uncovered, 1230 + 3);
+        let summary = with_uncovered("Fixes it.".to_owned(), &pull, uncovered);
+        assert!(summary.starts_with("Fixes it. This guide does not cover 1233 of the 1234 files"));
+        assert_eq!(
+            with_uncovered("Fixes it.".to_owned(), &pull, 0),
+            "Fixes it."
+        );
     }
 
     #[test]

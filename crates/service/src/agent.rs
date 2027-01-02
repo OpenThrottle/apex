@@ -93,6 +93,7 @@ pub(crate) const AGENT_READ: &[&str] = &[
     // The pull requests toolset's reads (plan 01a2a1b0): search, one in full, what the forge can do.
     "pullRequests.search",
     "pullRequests.get",
+    "pullRequests.files",
     "pullRequests.capabilities",
     "pullRequests.access",
     // Loops and chains (OT plan 01a25266): an agent reads what it and others delegated.
@@ -344,6 +345,7 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "attachment.uploadFinish",
     "storage.reclaim",
     "storage.retentionPreview",
+    "storage.summary",
     "storage.usage",
     "updates.apply",
     "updates.check",
@@ -881,6 +883,7 @@ pub(crate) const DEVICE_READ: &[&str] = &[
     "pullRequests.access",
     "pullRequests.capabilities",
     "pullRequests.drafts",
+    "pullRequests.files",
     "pullRequests.get",
     "pullRequests.guide",
     "pullRequests.search",
@@ -907,6 +910,7 @@ pub(crate) const DEVICE_READ: &[&str] = &[
     "model.unsubscribeFetch",
     "repository.unsubscribeClone",
     "automation.unsubscribeList",
+    "storage.summary",
     "storage.usage",
     "task.unsubscribeStatus",
     "actions.get",

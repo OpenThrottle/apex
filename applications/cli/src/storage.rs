@@ -44,6 +44,15 @@ pub(crate) fn run(action: Action) -> anyhow::Result<()> {
     })
 }
 
+/// A size, as a lower bound when the daemon stopped counting early.
+fn size(counted: u64, capped: bool) -> String {
+    if capped {
+        format!("at least {}", bytes(counted))
+    } else {
+        bytes(counted)
+    }
+}
+
 async fn dispatch(action: Action) -> anyhow::Result<()> {
     match action {
         Action::Usage(args) => {
@@ -72,14 +81,20 @@ async fn dispatch(action: Action) -> anyhow::Result<()> {
                 );
                 println!(
                     "recordings:   {}{}",
-                    bytes(usage.capture_bytes),
+                    size(usage.capture_bytes, usage.captures_capped),
                     kept.map_or_else(String::new, |kept| match kept.capture_days {
                         Some(days) => format!(", kept {days} days"),
                         None => ", kept forever".to_owned(),
                     })
                 );
-                println!("worktrees:    {}", bytes(usage.worktree_bytes));
-                println!("clone cache:  {}", bytes(usage.worktree_cache_bytes));
+                println!(
+                    "worktrees:    {}",
+                    size(usage.worktree_bytes, usage.worktrees_capped)
+                );
+                println!(
+                    "clone cache:  {}",
+                    size(usage.worktree_cache_bytes, usage.worktree_cache_capped)
+                );
             }
         }
         Action::Reclaim(args) => {

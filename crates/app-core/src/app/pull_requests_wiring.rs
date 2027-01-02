@@ -140,15 +140,14 @@ impl App {
             .catalog
             .repository(repository_id)
             .map_or_else(String::new, |r| r.name.clone());
-        let mut view = self.pull_request.view(
+        // There is one page: a split's other pane may be on another pull request.
+        let elsewhere = (self.pull_request.target() != Some((repository_id, number)))
+            .then(|| self.pull_request.elsewhere(repository_id, number));
+        let mut view = elsewhere.as_ref().unwrap_or(&self.pull_request).view(
             &name,
             self.config.clock.now_ms(),
             self.composer.diff_options(),
         );
-        // The page may be asked for before its detail arrives.
-        if self.pull_request.target() != Some((repository_id, number)) {
-            view.number_label = format!("#{number}");
-        }
         view.automation_runs = self.runs_about_view(
             &RunSubjectName::PullRequest {
                 repository_id,
@@ -234,6 +233,25 @@ mod link_tests {
             [true]
         );
         assert_eq!(refreshes(app.update(Event::StatusSubscribed)), [false]);
+    }
+
+    #[test]
+    fn a_pull_request_tab_kept_over_a_restart_is_read_once_connected() {
+        let (mut app, id) = app();
+        app.open_pull_request(&id.to_string(), 245);
+        let config = AppConfig {
+            window_tabs: Some(app.saved_tabs()),
+            ..AppConfig::default()
+        };
+        let mut app = App::new(config, None, 0);
+        assert!(on_pr_page(&app, id, 245), "{:?}", app.tab.stack);
+        let effects = app.update(Event::Connection(ConnectionEvent::Connected));
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, Effect::LoadPullRequestDetail { number: 245, .. })),
+            "{effects:?}"
+        );
     }
 
     #[test]

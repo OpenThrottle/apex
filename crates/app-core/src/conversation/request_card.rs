@@ -22,6 +22,7 @@ use ot_client::{AutomationGrantOffer, PushConfirmation, RepositoryGrantOffer};
 use serde_json::Value;
 
 use crate::common::clip;
+use crate::tool_name::ToolName;
 
 /// The key that allows a permission request once.
 pub const ALLOW_KEY: &str = "1";
@@ -147,6 +148,10 @@ pub struct PermissionCardView {
     pub title: String,
     /// What is asked, for the docked card's "Needs you" strip: "Run a command", "Edit a file".
     pub kind: String,
+    /// The exact name the agent calls the tool by (`mcp__openthrottle__register_plan_run`), when the
+    /// title says it in words: what the user is deciding on, so a UI always shows it. Empty for a tool
+    /// the title describes ("Run this command?").
+    pub tool_name: String,
     /// What the heading is about, beside it: the file of an edit, the host of a site; empty when
     /// the body shows it.
     pub target: String,
@@ -211,9 +216,18 @@ fn title(tool: &str) -> String {
         "Glob" | "Grep" => "Search the files?".to_owned(),
         "WebFetch" => "Open this site?".to_owned(),
         "WebSearch" => "Search the web?".to_owned(),
-        other => format!("Use {other}?"),
+        other => {
+            let tool = ToolName::of(other);
+            match tool.server {
+                Some(server) => format!("Use {} from {server}?", tool.name),
+                None => format!("Use {}?", tool.name),
+            }
+        }
     }
 }
+
+/// [`kind`] of a tool the card has no wording for.
+const OTHER_KIND: &str = "Use a tool";
 
 /// What a tool's request asks for, in the "Needs you" strip.
 fn kind(tool: &str) -> &'static str {
@@ -224,7 +238,7 @@ fn kind(tool: &str) -> &'static str {
         "Glob" | "Grep" => "Search the files",
         "WebFetch" => "Open a site",
         "WebSearch" => "Search the web",
-        _ => "Use a tool",
+        _ => OTHER_KIND,
     }
 }
 
@@ -456,6 +470,11 @@ pub fn permission_card(
     PermissionCardView {
         title: title(tool),
         kind: kind(tool).to_owned(),
+        tool_name: if kind(tool) == OTHER_KIND {
+            tool.to_owned()
+        } else {
+            String::new()
+        },
         target,
         body,
         diff,
@@ -812,7 +831,20 @@ mod tests {
         assert_eq!(title("Bash"), "Run this command?");
         assert_eq!(title("Edit"), "Edit this file?");
         assert_eq!(title("WebFetch"), "Open this site?");
-        assert_eq!(title("mcp__x__y"), "Use mcp__x__y?");
+        assert_eq!(title("mcp__x__y_z"), "Use Y z from x?");
+        assert_eq!(title("spawn_agent"), "Use Spawn agent?");
+    }
+
+    #[test]
+    fn a_tool_named_in_words_keeps_its_exact_name_on_the_card_and_in_the_rule() {
+        let raw = "mcp__openthrottle__register_plan_run";
+        let card = permission_card(raw, &json!({"planId": "p"}), None, None, None);
+        assert_eq!(card.title, "Use Register plan run from openthrottle?");
+        assert_eq!(card.tool_name, raw);
+        assert!(card.always_label.contains(raw), "{}", card.always_label);
+        let bash = permission_card("Bash", &json!({"command": "ls"}), None, None, None);
+        assert_eq!(bash.tool_name, "");
+        assert_eq!(app_ask_card("send", "The app").tool_name, "");
     }
 
     #[test]

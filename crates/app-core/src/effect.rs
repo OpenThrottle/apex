@@ -1032,7 +1032,7 @@ pub enum Effect {
     LoadJiraProjects {
         scope: SettingsScope,
     },
-    /// Read what the data takes on disk (`storage.usage`).
+    /// Read what the data takes on disk (`storage.summary`, then `storage.usage`).
     LoadStorage,
     /// Reclaim space: prune, checkpoint and vacuum the database (`storage.reclaim`).
     ReclaimStorage,
@@ -1278,12 +1278,23 @@ pub enum Effect {
     Persist,
 
     // ----- pull requests page (plan 01a2a1b0) -----
-    /// `pullRequests.get` and `pullRequests.capabilities` for one pull request's page, answered
+    /// `pullRequests.get` without the files and `pullRequests.capabilities` for one pull request's page, answered
     /// as `pull_request_detail::Event::Loaded`; `generation` is echoed back.
     LoadPullRequestDetail {
         repository_id: ot_client::domain::RepositoryId,
         number: u64,
         generation: u64,
+    },
+    /// `pullRequests.files`: one page of the files for a pull request's page, answered as
+    /// `pull_request_detail::Event::FilesLoaded`; `ask` is echoed back.
+    LoadPullRequestFiles {
+        repository_id: ot_client::domain::RepositoryId,
+        number: u64,
+        /// None for the first page.
+        cursor: Option<String>,
+        /// The linked machine the page is read through.
+        via: Option<String>,
+        ask: u64,
     },
     /// `pullRequests.write` from the pull request's page, answered as
     /// `pull_request_detail::Event::Written`.

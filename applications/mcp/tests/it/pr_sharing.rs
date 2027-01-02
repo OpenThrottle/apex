@@ -171,7 +171,7 @@ async fn a_review_goes_through_a_linked_machine_that_is_signed_in() -> anyhow::R
     };
     assert!(is_review_action(&comment));
     write_through(&remote, 15, comment, &linked[0]).await?;
-    let after = remote_client.pull_requests_get(remote_id, 15).await?;
+    let after = remote_client.pull_requests_get(remote_id, 15, None).await?;
     ensure!(
         after.comments.iter().any(|c| c.body == "Through studio"),
         "{:?}",

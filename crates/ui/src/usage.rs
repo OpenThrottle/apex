@@ -1,8 +1,8 @@
 //! Usage: what the agents cost and how many tokens they used, drawn from `UsageScreenView`.
 //!
-//! The chart is inline SVG in the unit viewport of `ot-charts`: the path commands are written out
-//! as SVG path data as they are (`viewBox="0 0 1 1"`, non-scaling strokes), so the geometry is the
-//! chart model's and nothing is computed here. Y labels sit beside it as text so they stay crisp.
+//! The chart is inline SVG of the unit viewport of `ot-charts`, every coordinate times [`VIEW`]
+//! (non-scaling strokes), so the geometry is the chart model's and only its unit changes here. Y
+//! labels sit beside it as text so they stay crisp.
 //!
 //! Hover is the view model's too: the pointer's x becomes a fraction of the plot's width, the
 //! chart turns that into a bucket (`nearest_index`), and the view hands back the hairline, the dots
@@ -26,13 +26,19 @@ use crate::subscription_limits::{LimitsMain, LimitsRefresh, Note, UsageViewSwitc
 use crate::usage_consent::UsageConsentCard;
 use crate::usage_prices::{ModelPrices, open_prices};
 
-/// SVG path data for plain chart commands in the unit viewport.
+/// The side of the chart's `viewBox`. Never 1: in a unit `viewBox` WKWebView does not draw the chart
+/// again under a hairline or dot that moved, and a hole stays (`verify-app usage-hover-dark`). Most
+/// likely it keeps the area to repaint in the SVG's own units, in steps of 1/64, where so thin a
+/// strip becomes empty; a `transform` inside the SVG would then bring the holes back.
+const VIEW: f64 = 1000.0;
+
+/// SVG path data for plain chart commands, from the unit viewport to the `viewBox`.
 fn path_data(commands: &[PathCommand]) -> String {
     let mut d = String::new();
     for command in commands {
         let _ = match command {
-            PathCommand::MoveTo { x, y } => write!(d, "M{x:.5} {y:.5}"),
-            PathCommand::LineTo { x, y } => write!(d, "L{x:.5} {y:.5}"),
+            PathCommand::MoveTo { x, y } => write!(d, "M{:.2} {:.2}", x * VIEW, y * VIEW),
+            PathCommand::LineTo { x, y } => write!(d, "L{:.2} {:.2}", x * VIEW, y * VIEW),
             PathCommand::CubicTo {
                 c1x,
                 c1y,
@@ -40,7 +46,16 @@ fn path_data(commands: &[PathCommand]) -> String {
                 c2y,
                 x,
                 y,
-            } => write!(d, "C{c1x:.5} {c1y:.5} {c2x:.5} {c2y:.5} {x:.5} {y:.5}"),
+            } => write!(
+                d,
+                "C{:.2} {:.2} {:.2} {:.2} {:.2} {:.2}",
+                c1x * VIEW,
+                c1y * VIEW,
+                c2x * VIEW,
+                c2y * VIEW,
+                x * VIEW,
+                y * VIEW
+            ),
             PathCommand::Close => write!(d, "Z"),
         };
         d.push(' ');
@@ -529,7 +544,7 @@ fn Chart(
                         }
                     },
                     svg {
-                        view_box: "0 0 1 1",
+                        view_box: "0 0 {VIEW} {VIEW}",
                         preserve_aspect_ratio: "none",
                         "aria-hidden": "true",
                         for tick in chart.y_ticks.iter() {
@@ -537,9 +552,9 @@ fn Chart(
                                 key: "{tick.label}",
                                 class: "usage-grid",
                                 x1: "0",
-                                x2: "1",
-                                y1: "{tick.y}",
-                                y2: "{tick.y}",
+                                x2: "{VIEW}",
+                                y1: "{tick.y * VIEW}",
+                                y2: "{tick.y * VIEW}",
                             }
                         }
                         for series in chart.series.iter() {

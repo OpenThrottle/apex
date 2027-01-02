@@ -8,27 +8,28 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use ot_store::domain::{
-    CiJob, CiJobLog, CiJobStatus, CiPipeline, CiStage, HideReason, Issue, IssueActivity,
+    CiJob, CiJobLog, CiJobStatus, CiPipeline, CiStage, ForgeKind, HideReason, Issue, IssueActivity,
     IssueCapabilities, IssueChange, IssueComment, IssueCount, IssueCounts, IssueFilter, IssueLabel,
     IssueMilestone, IssuePermissions, IssuePriority, IssuePriorityRank, IssueSort, IssueState,
     IssueStateCategory, IssueStateFilter, IssueStateReason, IssueSummary, IssueTrackerKind,
     IssueTransition, IssueType, IssueUser, MergeMethod, NewIssue, PullRequestCapabilities,
     PullRequestCheck, PullRequestCheckState, PullRequestComment, PullRequestCommit,
-    PullRequestDetail, PullRequestFile, PullRequestFilter, PullRequestMergeability,
-    PullRequestQuery, PullRequestRef, PullRequestReviewState, PullRequestReviewThread,
-    PullRequestReviewer, PullRequestWrite, RepositoryPullRequest, RepositoryPullRequestState,
-    apply_pull_request_filter, compare_pull_requests, pull_request_rank,
+    PullRequestDetail, PullRequestFile, PullRequestFilesPage, PullRequestFilter,
+    PullRequestMergeability, PullRequestPart, PullRequestQuery, PullRequestRef,
+    PullRequestReviewState, PullRequestReviewThread, PullRequestReviewer, PullRequestWrite,
+    RepositoryPullRequest, RepositoryPullRequestState, apply_pull_request_filter,
+    compare_pull_requests, pull_request_rank,
 };
 use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 
-use crate::forge::{Changes, check_write, listed, pull_request_capabilities};
+use crate::forge::{Changes, check_write, listed, plain_reason, pull_request_capabilities};
 use crate::{
-    BoxFuture, ChangedIssues, IssueError, IssueTracker, PullRequestAskPart,
-    PullRequestDetailSource, PullRequestPage, PullRequestPageAsk, PullRequestPageFailure,
-    PullRequestPageRow, PullRequestSource, PullRequestWriter, checked_assignees,
-    checked_comment_edit, checked_issue_update, checked_labels, checked_new_issue, comment_body,
-    rfc3339, timestamp_ms, unsupported,
+    BoxFuture, ChangedIssues, IssueError, IssueTracker, PULL_REQUEST_FILES_PAGE_SIZE,
+    PullRequestAskPart, PullRequestDetailSource, PullRequestPage, PullRequestPageAsk,
+    PullRequestPageFailure, PullRequestPageRow, PullRequestSource, PullRequestWriter,
+    checked_assignees, checked_comment_edit, checked_issue_update, checked_labels,
+    checked_new_issue, comment_body, rfc3339, timestamp_ms, unsupported,
 };
 
 /// The workflow a fake Linear or Jira tracker moves issues through. A transition's id is the
@@ -198,6 +199,16 @@ pub struct FakeTracker {
     pull_request_delay: Mutex<Duration>,
     /// A file that says how pages behave, read at each ask ([`FakePages`]).
     pull_request_script: Option<PathBuf>,
+    /// As the script's `missing`.
+    missing_parts: Mutex<BTreeMap<PullRequestPart, String>>,
+    /// As [`FakePages::files`] and [`FakePages::files_fail_page`], for a test in this process.
+    many_files: AtomicUsize,
+    failing_files_page: AtomicUsize,
+    /// How many pages of files were asked for.
+    files_read: AtomicUsize,
+    details_read: AtomicUsize,
+    /// How often the assignable people were asked for.
+    people_read: AtomicUsize,
     pull_request_asks: Mutex<Vec<PullRequestPageAsk>>,
     /// What writes to pull requests added: conversation comments, and the state of auto-merge.
     pull_request_extras: Mutex<BTreeMap<u64, PullRequestExtras>>,
@@ -206,7 +217,8 @@ pub struct FakeTracker {
     ci_retried: Mutex<BTreeSet<u64>>,
 }
 
-/// How a scripted fake's pull request pages behave. No file means as usual.
+/// How a scripted fake's pull request pages, and a pull request read on its own, behave. No file
+/// means as usual.
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default, deny_unknown_fields)]
 struct FakePages {
@@ -219,6 +231,25 @@ struct FakePages {
     extra: u64,
     /// Who opened those, instead of `bob`.
     extra_author: Option<String>,
+    /// Pull request #15 has long names and a wide description ([`widened`]).
+    wide: bool,
+    /// A pull request read on its own has no description, reviewers or labels.
+    bare: bool,
+    /// What the forge's CLI prints when it refuses a part of a pull request read on its own, by
+    /// part (`{"diff": "HTTP 406: … too_large"}`).
+    missing: BTreeMap<PullRequestPart, String>,
+    /// How many files pull request #15 changes, instead of its two ([`many_files`]).
+    files: usize,
+    /// How much longer each page of files takes.
+    files_delay_ms: u64,
+    /// The page of files that fails, counting from 1.
+    files_fail_page: Option<usize>,
+    /// Logins of people an issue can be assigned to, besides the fake's own.
+    people: Vec<String>,
+    /// How long listing the people takes.
+    people_delay_ms: u64,
+    /// Why listing them fails.
+    people_outage: Option<String>,
 }
 
 impl FakePages {
@@ -248,6 +279,84 @@ impl FakePages {
             ..RepositoryPullRequest::default()
         })
     }
+}
+
+/// `detail` with everything that could widen its page: names with nowhere to break, a wide table
+/// and a wide code block in the description, and all three merge methods.
+fn widened(detail: PullRequestDetail) -> PullRequestDetail {
+    let long = "a_name_with_nowhere_to_break_".repeat(6);
+    let columns = |cell: &str| {
+        (1..=14).fold("|".to_owned(), |row, n| {
+            format!("{row} {}{n} |", cell.replace('_', " "))
+        })
+    };
+    let rule = "|---".repeat(14);
+    let code = "let value = compute(first_argument, second_argument); ".repeat(5);
+    let description = format!(
+        "The start of this description stays in view.\n\nSee {long} and `{long}`.\n\n\
+         {}\n{rule}|\n{}\n\n```rust\n{code}// the end of the line\n```\n\nhttps://example.com/{long}",
+        columns("Column_number_"),
+        columns("The_cell_"),
+    );
+    let named = |reference: Option<PullRequestRef>, name: String| {
+        reference.map(|r| PullRequestRef { name, ..r })
+    };
+    let mut reviewers = detail.reviewers;
+    reviewers.push(PullRequestReviewer {
+        login: format!("reviewer-{}", long.replace('_', "-")),
+        state: PullRequestReviewState::Requested,
+    });
+    let mut labels = detail.labels;
+    labels.push(long.clone());
+    PullRequestDetail {
+        description: Some(description),
+        head: named(detail.head, format!("feat/{long}")),
+        base: named(detail.base, format!("release/{long}")),
+        allowed_merge_methods: Some(vec![
+            MergeMethod::Merge,
+            MergeMethod::Squash,
+            MergeMethod::Rebase,
+        ]),
+        reviewers,
+        labels,
+        ..detail
+    }
+}
+
+/// `own` and made-up files up to `count`, by path as GitHub lists them: many small ones, a binary
+/// one, some whose patch is too large to give, and files at the root that come late in the list.
+fn many_files(mut own: Vec<PullRequestFile>, count: usize) -> Vec<PullRequestFile> {
+    let file = |path: &str, additions, patch| PullRequestFile {
+        path: path.to_owned(),
+        additions: Some(additions),
+        deletions: Some(0),
+        patch,
+        ..PullRequestFile::default()
+    };
+    own.push(file("assets/logo.png", 0, None));
+    for path in ["Cargo.toml", "rustfmt.toml"] {
+        let patch = format!("@@ -1,1 +1,2 @@\n # {path}\n+# one more line\n");
+        own.push(file(path, 1, Some(patch)));
+    }
+    for n in own.len()..count {
+        let path = format!("crates/part-{:02}/src/file_{n:03}.rs", n / 20);
+        let patch = format!("@@ -1,2 +1,3 @@\n fn f{n}() {{\n+    // changed {n}\n }}\n");
+        own.push(if n % 40 == 5 {
+            file(&path, 24_000, None)
+        } else {
+            file(&path, 1, Some(patch))
+        });
+    }
+    own.sort_by(|a, b| a.path.cmp(&b.path));
+    for file in own.iter_mut().filter(|file| file.patch.is_none()) {
+        file.patch_omitted = Some(if file.additions > Some(0) {
+            "GitHub leaves out this file's diff because it is too large".to_owned()
+        } else {
+            "GitHub gives no diff for this file: it is binary or empty".to_owned()
+        });
+        file.url = Some("https://github.com/acme/fixture/pull/15/files".to_owned());
+    }
+    own
 }
 
 /// What the writes to a fake pull request left on it.
@@ -299,6 +408,12 @@ impl FakeTracker {
             pull_request_failures: Mutex::default(),
             pull_request_delay: Mutex::default(),
             pull_request_script: None,
+            missing_parts: Mutex::default(),
+            details_read: AtomicUsize::new(0),
+            people_read: AtomicUsize::new(0),
+            many_files: AtomicUsize::new(0),
+            failing_files_page: AtomicUsize::new(0),
+            files_read: AtomicUsize::new(0),
             pull_request_asks: Mutex::default(),
             pull_request_extras: Mutex::default(),
             pull_request_writes: Mutex::default(),
@@ -321,6 +436,12 @@ impl FakeTracker {
     pub fn with_pull_request_script(mut self, path: impl Into<PathBuf>) -> Self {
         self.pull_request_script = Some(path.into());
         self
+    }
+
+    /// How often the assignable people were asked for.
+    #[must_use]
+    pub fn people_read(&self) -> usize {
+        self.people_read.load(Ordering::Relaxed)
     }
 
     /// The same fake reporting only `capabilities`. Operations whose capability is off refuse
@@ -991,7 +1112,15 @@ impl IssueTracker for FakeTracker {
         Box::pin(async move {
             self.check(cancel)?;
             self.require(self.capabilities.set_assignees, "assigning issues")?;
-            Ok(self.users.clone())
+            self.people_read.fetch_add(1, Ordering::Relaxed);
+            let script = FakePages::read(self.pull_request_script.as_deref())?;
+            tokio::time::sleep(Duration::from_millis(script.people_delay_ms)).await;
+            if let Some(why) = script.people_outage {
+                return Err(IssueError::Failed(why));
+            }
+            let mut users = self.users.clone();
+            users.extend(script.people.into_iter().map(IssueUser::named));
+            Ok(users)
         })
     }
 
@@ -1762,6 +1891,83 @@ impl FakeTracker {
         };
     }
 
+    /// Refuse `part` of every pull request read on its own, as if the forge's CLI had printed
+    /// `why`, or give it again.
+    pub fn fail_pull_request_part(&self, part: PullRequestPart, why: Option<&str>) {
+        let mut missing = lock(&self.missing_parts);
+        match why {
+            Some(why) => missing.insert(part, why.to_owned()),
+            None => missing.remove(&part),
+        };
+    }
+
+    /// How many times a pull request was read on its own.
+    #[must_use]
+    pub fn pull_request_details_read(&self) -> usize {
+        self.details_read.load(Ordering::SeqCst)
+    }
+
+    /// Make pull request #15 change `count` files.
+    pub fn set_pull_request_files(&self, count: usize) {
+        self.many_files.store(count, Ordering::SeqCst);
+    }
+
+    /// Fail the page `page` of every pull request's files, counting from 1; 0 fails none.
+    pub fn fail_pull_request_files_page(&self, page: usize) {
+        self.failing_files_page.store(page, Ordering::SeqCst);
+    }
+
+    /// How many pages of files were asked for.
+    #[must_use]
+    pub fn pull_request_files_read(&self) -> usize {
+        self.files_read.load(Ordering::SeqCst)
+    }
+
+    /// Pull request `number` with every file it has.
+    fn whole_detail(
+        &self,
+        number: u64,
+        script: &FakePages,
+    ) -> Result<PullRequestDetail, IssueError> {
+        let mut detail = self.fake_detail(number)?;
+        let count = script.files.max(self.many_files.load(Ordering::SeqCst));
+        if number == 15 && count > 0 {
+            detail.files = many_files(detail.files, count);
+        }
+        Ok(detail)
+    }
+
+    /// Wait, or fail, as the script has every read of one pull request do.
+    async fn scripted_read(
+        &self,
+        script: &FakePages,
+        more_ms: u64,
+        cancel: &CancellationToken,
+    ) -> Result<(), IssueError> {
+        let delay = script.delay_ms + more_ms;
+        if delay > 0 {
+            tokio::select! {
+                () = tokio::time::sleep(Duration::from_millis(delay)) => {}
+                () = cancel.cancelled() => return Err(IssueError::Cancelled),
+            }
+        }
+        if self.unreachable {
+            return Err(IssueError::Unavailable(
+                "GitHub is not signed in: run `gh auth login`".to_owned(),
+            ));
+        }
+        match &script.outage {
+            Some(why) => Err(IssueError::Failed(why.clone())),
+            None => Ok(()),
+        }
+    }
+
+    fn missing_now(&self, script: &FakePages) -> BTreeMap<PullRequestPart, String> {
+        let mut missing = script.missing.clone();
+        missing.extend(lock(&self.missing_parts).clone());
+        missing
+    }
+
     /// Make every page take `delay`.
     pub fn delay_pull_requests(&self, delay: Duration) {
         *lock(&self.pull_request_delay) = delay;
@@ -1833,6 +2039,7 @@ impl FakeTracker {
         };
         Ok(PullRequestDetail {
             number,
+            missing: Vec::new(),
             title: listed.title.clone(),
             url: listed.url.clone(),
             state: listed.state,
@@ -1917,6 +2124,8 @@ impl FakeTracker {
                     author: listed.author.clone(),
                 },
             ],
+            changed_files: None,
+            files_left_out: None,
             files: vec![
                 PullRequestFile {
                     path: "src/main.rs".to_owned(),
@@ -1941,15 +2150,101 @@ impl PullRequestDetailSource for FakeTracker {
     fn pull_request_detail<'a>(
         &'a self,
         number: u64,
-        _cancel: &'a CancellationToken,
+        cancel: &'a CancellationToken,
     ) -> BoxFuture<'a, Result<PullRequestDetail, IssueError>> {
         Box::pin(async move {
-            if self.unreachable {
-                return Err(IssueError::Unavailable(
-                    "GitHub is not signed in: run `gh auth login`".to_owned(),
-                ));
+            let script = FakePages::read(self.pull_request_script.as_deref())?;
+            self.details_read.fetch_add(1, Ordering::SeqCst);
+            self.scripted_read(&script, 0, cancel).await?;
+            let mut detail = self.whole_detail(number, &script)?;
+            detail.changed_files = u32::try_from(detail.files.len()).ok();
+            detail.files.clear();
+            if script.bare {
+                detail.description = None;
+                detail.reviewers.clear();
+                detail.labels.clear();
             }
-            self.fake_detail(number)
+            if script.wide && number == 15 {
+                detail = widened(detail);
+            }
+            let forge = self.kind.forge().unwrap_or(ForgeKind::GitHub);
+            for (part, why) in self.missing_now(&script) {
+                if !matches!(part, PullRequestPart::Diff | PullRequestPart::Files) {
+                    detail.mark_missing(part, plain_reason(forge, part, &IssueError::Failed(why)));
+                }
+            }
+            Ok(detail)
+        })
+    }
+
+    /// Pages of [`PULL_REQUEST_FILES_PAGE_SIZE`]; a cursor is `page:head commit`.
+    fn pull_request_files<'a>(
+        &'a self,
+        number: u64,
+        cursor: Option<&'a str>,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<PullRequestFilesPage, IssueError>> {
+        Box::pin(async move {
+            let script = FakePages::read(self.pull_request_script.as_deref())?;
+            self.files_read.fetch_add(1, Ordering::SeqCst);
+            self.scripted_read(&script, script.files_delay_ms, cancel)
+                .await?;
+            let detail = self.whole_detail(number, &script)?;
+            let head = detail.head.and_then(|head| head.sha).unwrap_or_default();
+            let (page, of) = match cursor {
+                None => (1, head.as_str()),
+                Some(cursor) => cursor
+                    .split_once(':')
+                    .and_then(|(page, of)| Some((page.parse::<usize>().ok()?, of)))
+                    .filter(|(page, _)| *page > 1)
+                    .ok_or_else(|| IssueError::Invalid(format!("no such page: {cursor}")))?,
+            };
+            let forge = self.kind.forge().unwrap_or(ForgeKind::GitHub);
+            let missing = self.missing_now(&script);
+            let why = |part: PullRequestPart| {
+                missing
+                    .get(&part)
+                    .map(|why| plain_reason(forge, part, &IssueError::Failed(why.clone())))
+            };
+            if let Some(why) = why(PullRequestPart::Files) {
+                return Err(IssueError::Failed(why));
+            }
+            let failing = [
+                script.files_fail_page.unwrap_or(0),
+                self.failing_files_page.load(Ordering::SeqCst),
+            ];
+            if failing.contains(&page) {
+                return Err(IssueError::Failed(plain_reason(
+                    forge,
+                    PullRequestPart::Files,
+                    &IssueError::Failed("HTTP 502: Bad Gateway".to_owned()),
+                )));
+            }
+            let restarted = of != head;
+            let page = if restarted { 1 } else { page };
+            let diff_missing = why(PullRequestPart::Diff);
+            let total = detail.files.len();
+            let mut files: Vec<PullRequestFile> = detail
+                .files
+                .into_iter()
+                .skip((page - 1) * PULL_REQUEST_FILES_PAGE_SIZE)
+                .take(PULL_REQUEST_FILES_PAGE_SIZE)
+                .collect();
+            if diff_missing.is_some() {
+                for file in &mut files {
+                    file.patch = None;
+                }
+            }
+            Ok(PullRequestFilesPage {
+                files,
+                next: (page * PULL_REQUEST_FILES_PAGE_SIZE < total)
+                    .then(|| format!("{}:{head}", page + 1)),
+                total: u32::try_from(total).ok(),
+                head_sha: Some(head),
+                restarted,
+                diff_missing,
+                incomplete: None,
+            })
         })
     }
 }
@@ -2304,6 +2599,46 @@ mod tests {
         fake.fail_pull_request_pages(Some("HTTP 502"));
         let failed = fake.changed_pull_requests(since, &cancel).await;
         assert!(matches!(failed, Err(IssueError::Failed(why)) if why == "HTTP 502"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn files_come_by_the_page_and_a_script_fails_one() -> Result<(), IssueError> {
+        let cancel = CancellationToken::new();
+        let fake = FakeTracker::new(IssueTrackerKind::GitHub);
+        fake.set_pull_request_files(250);
+        let detail = fake.pull_request_detail(15, &cancel).await?;
+        assert_eq!((detail.files.len(), detail.changed_files), (0, Some(250)));
+        let first = fake.pull_request_files(15, None, &cancel).await?;
+        let omitted = first
+            .files
+            .iter()
+            .filter(|file| file.patch_omitted.is_some() && file.url.is_some())
+            .count();
+        assert_eq!((first.files.len(), first.total), (100, Some(250)));
+        assert!(omitted > 1);
+
+        fake.fail_pull_request_files_page(2);
+        let refused = fake
+            .pull_request_files(15, first.next.as_deref(), &cancel)
+            .await;
+        assert!(matches!(refused, Err(IssueError::Failed(_))));
+        fake.fail_pull_request_files_page(0);
+
+        // The head moves: the cursor of the old one gives the new first page.
+        let push = PullRequestWrite::Comment {
+            body: FAKE_PUSH.to_owned(),
+        };
+        fake.write_pull_request(15, &push, &cancel).await?;
+        let moved = fake
+            .pull_request_files(15, first.next.as_deref(), &cancel)
+            .await?;
+        assert!(moved.restarted && moved.head_sha != first.head_sha);
+        assert_eq!(moved.files[0].path, first.files[0].path);
+        let second = fake
+            .pull_request_files(15, moved.next.as_deref(), &cancel)
+            .await?;
+        assert!(!second.restarted && second.files[0].path != first.files[0].path);
         Ok(())
     }
 

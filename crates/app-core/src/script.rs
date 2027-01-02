@@ -31,7 +31,8 @@
 //! `autoruns:row=<name>` clicks that automation's row, `autoruns:all` opens the runs of every
 //! automation, `autoruns:open` opens the subject listed there, `autoruns:<subject|tag>=<n>` clicks the nth subject or tag on a run, and
 //! `autoruns:pick=<n>` the nth issue or pull request Run now offers (plan a499dbeb).
-//! `issueopen:<n>` clicks the nth row of the Issues page.
+//! `issueopen:<n>` clicks the nth row of the Issues page. `issuepicker:<n>` opens the nth picker of the open
+//! issue's properties, and `issuepicker:<retry|refresh|close>` presses Try again, Refresh or Done in the picker that is open.
 //!
 //! Steps: `go:<path>` waits until that file exists (`profile-app` creates it once its recorder
 //! is attached, so the capture holds every step after it); `sleep:<ms>`;
@@ -81,7 +82,8 @@
 //! are named, `branchprefix:<text>` sets the prefix and `branchinstructions:<text>` the custom
 //! instructions.
 //! `keeplogs:<days>` and `keeprecordings:<days|off>` set how long Settings › Storage keeps each, and
-//! `keepconfirm` presses its dialog's delete button.
+//! `keepconfirm` presses its dialog's delete button; `refreshstorage` presses that page's Refresh and
+//! `retrystorage` the Try again of sizes that could not be read.
 //! `autopull:<on|off>` sets Settings › Source control's Automatically pull the default branch, and
 //! `pullnow` clicks Pull now on the open repository's page.
 //! `permissionrow:<n>` clicks the nth answer row of the open thread's permission card (a row with
@@ -222,7 +224,21 @@
 //! `imagefile:<path>` chooses its background image, `imageoverlay:<percent>` moves the slider under it and `themeimage:remove` presses Remove image;
 //! `themeimage:<shown|same|none>` fails unless the page has an image, still the one it had at the last `shown`, or none. `accent:<hex>` picks the accent color.
 //! `themechange` presses Change theme on the Appearance page. `fitstouch:<selector>` fails unless that part of the page fits the window's
-//! width and every control in it is a 44 px target.
+//! width and every control in it is a 44 px target. `fitswide:<selector>` fails when something in that part sticks out of it sideways or is cut off.
+//! `toolrows` fails unless the rows of the open activity line keep their columns apart and cut a tool's argument, server and name in that order.
+//! `fitstall:<selector>` fails unless every control in that part has a touch area 44 px tall, whatever height it is drawn at.
+//! `modelsearch:<text>` types in the open model picker and `modelpick:<agent n|first|notready|setup|clear|effortleft|effortright|close>` works it.
+//! `modelpanel:<side>:<full|tight|sheet>:<rows>` fails unless it opened on that side of its chip (`below`, `above`, `right`, `left`, `over`,
+//! `sheet`) in that layout, with that many models in view and nothing outside it; `popoverfits:<selector>` checks another popover so.
+//! `popovertouch` makes popovers as on a touch screen from then on, and `popoverkeyboard:<px>` also as with an on-screen keyboard that tall.
+//! `askcard:<scroll=<px>|still|shown|away|whole|open|show|focused|up|down|enter|type=<text>|typed=<text>>` works the cards
+//! at the end of a thread, a turn's pending requests: scrolls the thread this far up from its end, as by hand; fails unless what
+//! was read then is still at its place, the newest card's end is in view (Show request only for an older one that is not), every card is out of view
+//! with Show request displayed, or no card has a height cap or a scrollbar; opens the collapsed plan dock on them; presses Show
+//! request; fails unless the newest card has the keyboard, in view, and can be answered; presses a key where the keyboard is; types in the newest card's
+//! field and fails unless it still holds that.
+//! `runstatus:<open|close|escape|branch|copied|focused|refresh>` works a plan run page's status button: opens its details, closes them by a press
+//! outside or Escape, copies the branch, and fails unless the check shows or the button has the focus. `refresh` presses the title bar's Refresh.
 //! `remoteblocked` puts remote images, a stylesheet and a font in the page and fails unless its policy blocks them. `issuefilter:<n>` presses the nth filter of the Issues page. `themeimport:<open|read|back|one|two|keep|replace|save|cancel>` presses a button of Import theme,
 //! `themefiles:<path>+<path>` chooses files in it and `themepaste:<text>` types in its text field. `settingspage:<id>` opens a page of Settings
 //! (`mcp`, `threads`, `snap-shots`). `credentialtype:<field id>=<text>` types in a credential field,
@@ -281,6 +297,10 @@
 //! notes `shot <name>` ([`Script::take_notes`]) and waits for the file `<name>.done` in
 //! `OT_APP_SHOT_DIR` (the temp dir without it), so the caller can capture the window there.
 //! `hover:<selector>` moves the pointer onto the first element matching it, as for its tooltip.
+//! `usagechart:<from>-<to>` moves the pointer across the Usage chart, in percent of its width,
+//! stopping on the way; `usagechart:<leave|left|right|escape>` takes it off the chart or presses that
+//! key on it, and `usagechart:<cost|tokens>` picks what it shows.
+//! `backdrop:<palette|modal>` clicks what dims the page behind the command palette or a modal.
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -448,6 +468,25 @@ pub enum ThemeImageCheck {
     None,
 }
 
+/// What `askcard` does with, or expects of, the pending cards at the end of a thread.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AskCheck {
+    /// Scroll the thread this many pixels up from its end and remember what is in view.
+    Scroll { up: u32 },
+    /// What was in view then has not moved.
+    Still,
+    /// The newest card's end is in view, and Show request is displayed only for an older card that is not.
+    Shown,
+    /// No card is in view, and Show request is displayed.
+    Away,
+    /// No card, and nothing in one, scrolls up and down by itself or is cut off.
+    Whole,
+    /// The newest card has the keyboard and is in view, and takes an answer.
+    Focused,
+    /// This key pressed where the keyboard is.
+    Key(&'static str),
+}
+
 /// What [`PageStep::Gesture`] does to its element.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Gesture {
@@ -532,6 +571,13 @@ pub enum Gesture {
     /// The pointer moved onto the element's centre (`hover:<selector>`): `mouseover` and
     /// `mouseenter`, as a real pointer sends them, so its tooltip shows.
     Hover,
+    /// The pointer moved over the element from one point to another, in percent of its width, with
+    /// a stop at each step so that the page paints on the way (`usagechart:<from>-<to>`).
+    Sweep { from: u8, to: u8 },
+    /// The pointer taken off the element (`usagechart:leave`).
+    Leave,
+    /// This key (a `KeyboardEvent.key` whose code has the same name) pressed in the element.
+    Key(&'static str),
     /// Press the element (a row's quick button) and drag to the middle of the `to`th thread row
     /// (from 1), over every row between, without releasing (`rangedrag:<from>-<to>`).
     RangeDrag { to: usize },
@@ -578,6 +624,28 @@ pub enum Gesture {
     /// Fail unless the element fits the window's width with no sideways scrolling, and every control in
     /// it can be hit 21 px from its middle each way: a 44 px target (`fitstouch:<selector>`).
     FitsTouch,
+    /// Fail unless every control in the element takes a press over a height of 44 px that no other
+    /// control covers, however slim it is drawn (`fitstall:<selector>`).
+    FitsTall,
+    /// Fail unless nothing in the element sticks out of it sideways or is cut off: what is wider
+    /// scrolls in a box of its own (`fitswide:<selector>`).
+    FitsWide,
+    /// Fail unless the open activity line's rows keep their columns: no text overlaps the next, the
+    /// short kinds fit their column, and a tool's argument is cut before its server, and that before
+    /// its name (`toolrows`).
+    ToolRows,
+    /// Fail unless the popover is wholly in the window, over the page and nothing leaves it; as `side`
+    /// and `layout` say, when given; with this many model rows in view (`popoverfits`, `modelpanel`).
+    FitsPopover {
+        side: Option<String>,
+        layout: Option<String>,
+        rows: u32,
+    },
+    /// The page's popovers as on a touch screen from now on, or with `keyboard` pixels of the window
+    /// under an on-screen keyboard (`popovertouch`, `popoverkeyboard:<px>`).
+    PopoverScreen { touch: bool, keyboard: u32 },
+    /// Work or check the pending cards at the end of the thread (`askcard`).
+    Ask(AskCheck),
     /// Text put in the field, as typing it does.
     Write { text: String },
     /// A value picked in a control that tells its choice once it is made.
@@ -1752,6 +1820,31 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
             )),
             _ => Err(format!("`{raw}`: targetpick takes a number from 1")),
         },
+        // Its search, its keys, and the nth Start here.
+        "targetsearch" => one(Step::Gesture(
+            ".picker-search-field".to_owned(),
+            1,
+            Gesture::InsertText {
+                text: arg.to_owned(),
+            },
+        )),
+        "targetkey" => match arg {
+            "up" => Ok("ArrowUp"),
+            "down" => Ok("ArrowDown"),
+            "space" => Ok(" "),
+            _ => Err(format!("`{raw}`: use `targetkey:<up|down|space>`")),
+        }
+        .and_then(|key| {
+            one(Step::Gesture(
+                ".picker-search-field".to_owned(),
+                1,
+                Gesture::Key(key),
+            ))
+        }),
+        "targetstart" => match arg.parse::<usize>() {
+            Ok(n) if n > 0 => one(Step::Gesture(".target-start".to_owned(), n, Gesture::Click)),
+            _ => Err(format!("`{raw}`: targetstart takes a number from 1")),
+        },
         "sendtap" => one(Step::Gesture("button.btn.send".to_owned(), 1, Gesture::Click)),
         // Edit from here on the nth message that offers it, its "Also restore files" box, its
         // confirmation and the Undo after it.
@@ -2852,6 +2945,36 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
             // Each changes or closes the dialog it is in.
             one(Step::Gesture(selector.to_owned(), 1, Gesture::Toggle))
         }
+        "usagechart" => {
+            let plot = |gesture| one(Step::Gesture(".usage-plot-area".to_owned(), 1, gesture));
+            let metric = |nth| {
+                one(Step::Gesture(
+                    ".usage-head [aria-label=Metric] .seg".to_owned(),
+                    nth,
+                    Gesture::Click,
+                ))
+            };
+            match arg {
+                "leave" => plot(Gesture::Leave),
+                "left" => plot(Gesture::Key("ArrowLeft")),
+                "right" => plot(Gesture::Key("ArrowRight")),
+                "escape" => plot(Gesture::Key("Escape")),
+                "cost" => metric(1),
+                "tokens" => metric(2),
+                _ => {
+                    let percent = |part: &str| part.parse::<u8>().ok().filter(|n| *n <= 100);
+                    let (from, to) = arg
+                        .split_once('-')
+                        .and_then(|(from, to)| Some((percent(from)?, percent(to)?)))
+                        .ok_or_else(|| {
+                            format!(
+                                "`{raw}`: use `<from>-<to>` in percent, `leave`, `left`, `right`, `escape`, `cost` or `tokens`"
+                            )
+                        })?;
+                    plot(Gesture::Sweep { from, to })
+                }
+            }
+        }
         "hover" if !arg.is_empty() => one(Step::Gesture(arg.to_owned(), 1, Gesture::Hover)),
         // The split view's other pane, which a click only focuses (plan 01a2785b).
         "focuspane" => one(Step::Gesture(".pane-shield".to_owned(), 1, Gesture::Click)),
@@ -2916,6 +3039,20 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
             Ok(n) if n > 0 => one(Step::Gesture(".issue-row".to_owned(), n, Gesture::Click)),
             _ => Err(format!("`{raw}`: give a row by its number, from 1")),
         },
+        "issuepicker" => {
+            let (selector, at) = match (arg, arg.parse::<usize>()) {
+                ("retry", _) => ("[data-action=issue-picker-retry]", 1),
+                ("refresh", _) => ("[data-action=issue-picker-refresh]", 1),
+                ("close", _) => (".issue-picker .actions .btn", 1),
+                (_, Ok(n)) if n > 0 => (".issue-inspector .props-pick", n),
+                _ => {
+                    return Err(format!(
+                        "`{raw}`: issuepicker is a number from 1, retry, refresh or close"
+                    ));
+                }
+            };
+            one(Step::Gesture(selector.to_owned(), at, Gesture::Click))
+        }
         "autoruns" => {
             let click = |selector: &str, n: &str| match n.parse::<usize>() {
                 Ok(n) if n > 0 => one(Step::Gesture(selector.to_owned(), n, Gesture::Click)),
@@ -3035,6 +3172,14 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
             _ => Err(format!("`{raw}`: pick a row by its number, from 1")),
         },
         "openpalette" => one(Step::OpenCommander),
+        "backdrop" => {
+            let selector = match arg {
+                "palette" => ".cmd-backdrop",
+                "modal" => ".modal-backdrop",
+                _ => return Err(format!("`{raw}`: use `palette` or `modal`")),
+            };
+            one(Step::Gesture(selector.to_owned(), 1, Gesture::Click))
+        }
         "projectfilter" => one(Step::Gesture(
             ".plans-project > .btn".to_owned(),
             1,
@@ -3112,6 +3257,162 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
         "fitstouch" if !arg.is_empty() => {
             one(Step::Gesture(arg.to_owned(), 1, Gesture::FitsTouch))
         }
+        "fitstall" if !arg.is_empty() => {
+            one(Step::Gesture(arg.to_owned(), 1, Gesture::FitsTall))
+        }
+        "askcard" => {
+            // The newest card's own text field.
+            const FIELD: &str = ".asks .perm-card:last-child :is(.perm-reason, .question-other, .ws-input)";
+            let (selector, gesture) = match arg.split_once('=').unwrap_or((arg, "")) {
+                ("scroll", px) => match px.parse() {
+                    Ok(up) => (".thread", Gesture::Ask(AskCheck::Scroll { up })),
+                    Err(_) => return Err(format!("`{raw}`: scroll up by pixels")),
+                },
+                ("type", text) if !text.is_empty() => (
+                    FIELD,
+                    Gesture::Write {
+                        text: text.to_owned(),
+                    },
+                ),
+                ("typed", text) if !text.is_empty() => (
+                    FIELD,
+                    Gesture::Holds {
+                        text: text.to_owned(),
+                    },
+                ),
+                ("still", "") => (".thread", Gesture::Ask(AskCheck::Still)),
+                ("shown", "") => (".thread", Gesture::Ask(AskCheck::Shown)),
+                ("away", "") => (".thread", Gesture::Ask(AskCheck::Away)),
+                ("whole", "") => (".thread", Gesture::Ask(AskCheck::Whole)),
+                ("focused", "") => (".thread", Gesture::Ask(AskCheck::Focused)),
+                ("up", "") => (".thread", Gesture::Ask(AskCheck::Key("ArrowUp"))),
+                ("down", "") => (".thread", Gesture::Ask(AskCheck::Key("ArrowDown"))),
+                ("enter", "") => (".thread", Gesture::Ask(AskCheck::Key("Enter"))),
+                ("open", "") => (".asks-strip-button", Gesture::Toggle),
+                ("show", "") => (".status-strip-show", Gesture::Click),
+                _ => {
+                    return Err(format!(
+                        "`{raw}`: use askcard:<scroll=<px>|still|shown|away|whole|open|show|focused|up|down|enter|type=<text>|typed=<text>>"
+                    ));
+                }
+            };
+            one(Step::Gesture(selector.to_owned(), 1, gesture))
+        }
+        // The plan run page's title bar: its status button, and what the details hold.
+        "runstatus" => {
+            let (selector, gesture) = match arg {
+                "open" => (".status-btn", Gesture::Toggle),
+                "close" => (
+                    ".status-anchor .menu-backdrop, .view-backdrop",
+                    Gesture::Toggle,
+                ),
+                // Tried again once it has closed them, it finds the button, which has the focus then.
+                "escape" => (".run-details, .status-btn:focus", Gesture::Escape),
+                "branch" => (".copy-chip", Gesture::Click),
+                "copied" => (".copy-chip.copied", Gesture::Reveal),
+                "focused" => (".status-btn:focus", Gesture::Reveal),
+                "refresh" => (".header [aria-label=Refresh]", Gesture::Click),
+                _ => {
+                    return Err(format!(
+                        "`{raw}`: use `runstatus:<open|close|escape|branch|copied|focused|refresh>`"
+                    ));
+                }
+            };
+            one(Step::Gesture(selector.to_owned(), 1, gesture))
+        }
+        "popoverfits" if !arg.is_empty() => one(Step::Gesture(
+            arg.to_owned(),
+            1,
+            Gesture::FitsPopover {
+                side: None,
+                layout: None,
+                rows: 0,
+            },
+        )),
+        "popovertouch" => one(Step::Gesture(
+            "body".to_owned(),
+            1,
+            Gesture::PopoverScreen {
+                touch: true,
+                keyboard: 0,
+            },
+        )),
+        "popoverkeyboard" => arg
+            .parse()
+            .map_err(|_| format!("`{raw}`: use `popoverkeyboard:<pixels>`"))
+            .and_then(|keyboard| {
+                one(Step::Gesture(
+                    "body".to_owned(),
+                    1,
+                    Gesture::PopoverScreen {
+                        touch: true,
+                        keyboard,
+                    },
+                ))
+            }),
+        "modelpanel" => {
+            let usage =
+                || format!("`{raw}`: use `modelpanel:<side>:<full|tight|sheet>:<model rows>`");
+            let mut parts = arg.split(':');
+            let (Some(side), Some(layout), Some(rows), None) =
+                (parts.next(), parts.next(), parts.next(), parts.next())
+            else {
+                return Err(usage());
+            };
+            one(Step::Gesture(
+                ".model-popover".to_owned(),
+                1,
+                Gesture::FitsPopover {
+                    side: Some(side.to_owned()),
+                    layout: Some(layout.to_owned()),
+                    rows: rows.parse().map_err(|_| usage())?,
+                },
+            ))
+        }
+        // The model picker, worked as a person does.
+        "modelsearch" => one(Step::Gesture(
+            ".model-search input".to_owned(),
+            1,
+            Gesture::InsertText {
+                text: arg.to_owned(),
+            },
+        )),
+        "modelpick" => {
+            let (selector, nth, gesture) = match (arg, arg.parse::<usize>()) {
+                ("clear", _) => (".model-empty button", 1, Gesture::Toggle),
+                ("first", _) => (".model-list .popover-row", 1, Gesture::Click),
+                ("setup", _) => (".model-setup button", 1, Gesture::Toggle),
+                ("notready", _) => (
+                    ".model-popover:not([data-layout=sheet]) .model-rail-agent.muted, \
+                     [data-layout=sheet] .model-pill.muted",
+                    1,
+                    Gesture::Click,
+                ),
+                ("effortleft", _) => (".effort-slider", 1, Gesture::Key("ArrowLeft")),
+                ("effortright", _) => (".effort-slider", 1, Gesture::Key("ArrowRight")),
+                ("close", _) => (".model-targets .menu-backdrop", 1, Gesture::Toggle),
+                (_, Ok(nth)) if nth > 0 => (
+                    ".model-popover:not([data-layout=sheet]) .model-rail-agent, \
+                     [data-layout=sheet] .model-pill",
+                    nth,
+                    Gesture::Click,
+                ),
+                _ => {
+                    return Err(format!(
+                        "`{raw}`: use `modelpick:<agent n|first|notready|setup|clear|effortleft|effortright|close>`"
+                    ));
+                }
+            };
+            one(Step::Gesture(selector.to_owned(), nth, gesture))
+        }
+        "fitswide" if !arg.is_empty() => {
+            one(Step::Gesture(arg.to_owned(), 1, Gesture::FitsWide))
+        }
+        "toolrows" => one(Step::Gesture(
+            ".act-steps".to_owned(),
+            1,
+            Gesture::ToolRows,
+        )),
         "themechange" => one(Step::Gesture(".theme-change".to_owned(), 1, Gesture::Click)),
         "remoteblocked" => one(Step::Gesture("body".to_owned(), 1, Gesture::RemoteBlocked)),
         // A theme's image: its file, its slider and its button, then what the page has of it.
@@ -3772,6 +4073,16 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
             1,
             Gesture::Click,
         )),
+        "refreshstorage" => one(Step::Gesture(
+            "[data-action=refresh-storage] button".to_owned(),
+            1,
+            Gesture::Click,
+        )),
+        "retrystorage" => one(Step::Gesture(
+            "[data-row=storage-failed] button".to_owned(),
+            1,
+            Gesture::Click,
+        )),
         "updateeverything" => one(Step::Gesture(
             "[data-row=update-everything] button".to_owned(),
             1,
@@ -4252,6 +4563,7 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
             },
         ])),
         // The Overview tab's merge control: `prdmerge:<merge|squash|rebase>` picks the method,
+        // `prdmergekey:<left|right>` presses that arrow on the chosen one,
         // `prdmergetitle:<text>` edits the commit title, `prdmergesubmit` merges and
         // `prdautomerge:<on|off>` turns auto-merge on or off.
         "prdmerge" => one(Step::PullRequestPageInputs(vec![
@@ -4259,6 +4571,18 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
                 id: arg.to_owned(),
             },
         ])),
+        "prdmergekey" => {
+            let key = match arg {
+                "left" => "ArrowLeft",
+                "right" => "ArrowRight",
+                _ => return Err(format!("`{raw}` is prdmergekey:<left|right>")),
+            };
+            one(Step::Gesture(
+                ".pr-merge [role=radio][aria-checked=true]".to_owned(),
+                1,
+                Gesture::Key(key),
+            ))
+        }
         "prdmergetitle" => one(Step::PullRequestPageInputs(vec![
             crate::pull_request_detail::PullRequestInput::MergeTitleText {
                 text: arg.to_owned(),
@@ -4350,6 +4674,17 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
         "prdrefresh" => one(Step::PullRequestPageInputs(vec![
             crate::pull_request_detail::PullRequestInput::Refresh,
         ])),
+        "prdtryagain" => one(Step::Gesture(
+            "[data-action=pr-try-again]".to_owned(),
+            1,
+            Gesture::Toggle,
+        )),
+        // "Load more files", or "Try again" in its place after a page that failed.
+        "prdmorefiles" => one(Step::Gesture(
+            "[data-action=pr-load-more]".to_owned(),
+            1,
+            Gesture::Toggle,
+        )),
         // A push to the fake forge's branch, which the fake takes as a comment of this text.
         "prdpush" => one(Step::PullRequestPageInputs(vec![
             crate::pull_request_detail::PullRequestInput::CommentText {
@@ -7255,6 +7590,80 @@ mod tests {
     }
 
     #[test]
+    fn the_model_panel_steps_are_gestures() {
+        for (script, gesture) in [
+            (
+                "modelpanel:right:full:4",
+                Gesture::FitsPopover {
+                    side: Some("right".to_owned()),
+                    layout: Some("full".to_owned()),
+                    rows: 4,
+                },
+            ),
+            (
+                "popoverkeyboard:300",
+                Gesture::PopoverScreen {
+                    touch: true,
+                    keyboard: 300,
+                },
+            ),
+            ("modelpick:2", Gesture::Click),
+            ("modelpick:effortright", Gesture::Key("ArrowRight")),
+            ("targetkey:space", Gesture::Key(" ")),
+            ("targetstart:1", Gesture::Click),
+        ] {
+            let parsed = Script::parse(script).unwrap_or_else(|err| panic!("{err}"));
+            assert!(
+                matches!(&parsed.steps[0].1, Step::Gesture(_, _, found) if *found == gesture),
+                "{script}"
+            );
+        }
+        for wrong in [
+            "modelpanel:right:full",
+            "modelpick:0",
+            "popoverkeyboard:x",
+            "popoverfits:",
+            "targetkey:left",
+            "targetstart:0",
+        ] {
+            assert!(Script::parse(wrong).is_err(), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn the_merge_picker_and_the_width_check_are_gestures() {
+        for (script, gesture) in [
+            ("prdmergekey:left", Gesture::Key("ArrowLeft")),
+            ("prdmergekey:right", Gesture::Key("ArrowRight")),
+            ("fitswide:.pr-page", Gesture::FitsWide),
+            ("toolrows", Gesture::ToolRows),
+            ("fitstall:.header", Gesture::FitsTall),
+            ("runstatus:open", Gesture::Toggle),
+            ("runstatus:escape", Gesture::Escape),
+            (
+                "askcard:scroll=400",
+                Gesture::Ask(AskCheck::Scroll { up: 400 }),
+            ),
+            ("askcard:away", Gesture::Ask(AskCheck::Away)),
+            ("askcard:down", Gesture::Ask(AskCheck::Key("ArrowDown"))),
+            ("prdmorefiles", Gesture::Toggle),
+        ] {
+            let parsed = Script::parse(script).unwrap_or_else(|err| panic!("{err}"));
+            assert!(
+                matches!(&parsed.steps[0].1, Step::Gesture(_, 1, found) if *found == gesture),
+                "{script}"
+            );
+        }
+        assert!(Script::parse("prdmergekey:up").is_err());
+        assert!(Script::parse("fitswide:").is_err());
+        assert!(Script::parse("fitstall:").is_err());
+        assert!(Script::parse("runstatus:shut").is_err());
+        assert!(Script::parse("askcard:scroll=up").is_err());
+        assert!(Script::parse("askcard:away=1").is_err());
+        assert!(Script::parse("askcard:type").is_err());
+    }
+
+    #[test]
     fn typing_expands_to_one_step_per_keystroke_with_pauses_and_an_echo() {
         let script = Script::parse("filtertype:abc").unwrap_or_else(|err| panic!("{err}"));
         let steps: Vec<&Step> = script.steps.iter().map(|(_, step)| step).collect();
@@ -7879,6 +8288,26 @@ mod tests {
             Step::Gesture("#settings-pages".to_owned(), 1, Gesture::Reveal)
         );
         assert!(Script::parse("pagedefault:zoom").is_err());
+        assert_eq!(
+            Script::parse("usagechart:0-90")
+                .unwrap_or_else(|err| panic!("{err}"))
+                .steps[0]
+                .1,
+            Step::Gesture(
+                ".usage-plot-area".to_owned(),
+                1,
+                Gesture::Sweep { from: 0, to: 90 }
+            )
+        );
+        assert!(Script::parse("usagechart:0-101").is_err());
+        assert_eq!(
+            Script::parse("backdrop:modal")
+                .unwrap_or_else(|err| panic!("{err}"))
+                .steps[0]
+                .1,
+            Step::Gesture(".modal-backdrop".to_owned(), 1, Gesture::Click)
+        );
+        assert!(Script::parse("backdrop:menu").is_err());
         assert_eq!(
             Script::parse("themeside:dark:nord")
                 .unwrap_or_else(|err| panic!("{err}"))
@@ -8744,8 +9173,10 @@ mod tests {
 
     #[test]
     fn automation_runs_are_reached_by_their_row_subject_and_tag() {
-        let script = Script::parse("autoruns:row=Triage new issues,autoruns:tag=2,issueopen:1")
-            .unwrap_or_else(|err| panic!("{err}"));
+        let script = Script::parse(
+            "autoruns:row=Triage new issues,autoruns:tag=2,issueopen:1,issuepicker:retry",
+        )
+        .unwrap_or_else(|err| panic!("{err}"));
         let click = |selector: &str, n| Step::Gesture(selector.to_owned(), n, Gesture::Click);
         assert_eq!(
             steps_of(&script),
@@ -8753,6 +9184,7 @@ mod tests {
                 &click(".sched-row[aria-label=\"Triage new issues\"]", 1),
                 &click(".sched-run-tag", 2),
                 &click(".issue-row", 1),
+                &click("[data-action=issue-picker-retry]", 1),
             ]
         );
         for bad in [
@@ -8760,6 +9192,8 @@ mod tests {
             "autoruns:row=",
             "autoruns:",
             "issueopen:x",
+            "issuepicker:x",
+            "issuepicker:0",
         ] {
             assert!(Script::parse(bad).is_err(), "{bad}");
         }
@@ -9069,6 +9503,19 @@ mod tests {
             ]
         );
         assert!(Script::parse("keeplogs:soon").is_err());
+    }
+
+    #[test]
+    fn the_storage_steps_press_refresh_and_try_again() {
+        let script = Script::parse("refreshstorage,retrystorage").expect("parses");
+        let press = |selector: &str| Step::Gesture(selector.to_owned(), 1, Gesture::Click);
+        assert_eq!(
+            steps_of(&script),
+            [
+                &press("[data-action=refresh-storage] button"),
+                &press("[data-row=storage-failed] button"),
+            ]
+        );
     }
 
     #[test]

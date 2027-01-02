@@ -71,8 +71,10 @@ impl Store {
             worktree_bytes: 0,
             worktrees_capped: false,
             worktree_cache_bytes: 0,
+            worktree_cache_capped: false,
             log_bytes: 0,
             capture_bytes: 0,
+            captures_capped: false,
             retention: None,
         })
     }

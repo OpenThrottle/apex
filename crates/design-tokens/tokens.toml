@@ -145,13 +145,15 @@ code = 1.5
 # Alphas for a tone or text colour over a surface (`opacity` or `color-mix`); the colour they wrap
 # supplies the hue, so an accent override tints them too. selection: a selected row, a chat
 # bubble, a drop target. wash: a tinted card. hover: a chip under the pointer. scrim: behind a
-# modal. outline: a tinted card's border. shadow: the black under a menu, toast or modal. disabled: a control that cannot be used.
+# modal. backdrop: behind a modal in dark, where the tint is the page's own surface colour, so only
+# its opacity fades the page. outline: a tinted card's border. shadow: the black under a menu, toast or modal. disabled: a control that cannot be used.
 [opacity]
 wash = 0.08
 selection = 0.12
 hover = 0.16
 disabled = 0.4
 scrim = 0.35
+backdrop = 0.7
 outline = 0.6
 shadow = 0.18
 

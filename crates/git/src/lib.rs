@@ -40,7 +40,7 @@ pub use diff::{
     Diff, DiffBase, DiffLine, FileDiff, Hunk, LineKind, MAX_DIFF_LINES, MAX_UNTRACKED_BYTES, diff,
     diff_commit, diff_commit_ignoring, diff_ignoring,
 };
-pub use fast_clone::{WORKTREE_CACHE_UNUSED, unused_worktree_caches, worktree_caches_size};
+pub use fast_clone::{WORKTREE_CACHE_UNUSED, unused_worktree_caches};
 pub use files::{FileList, ignored_paths, list_files};
 pub use git::{Git, GitError, GitOutput};
 pub use inspect::{

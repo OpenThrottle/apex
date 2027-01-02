@@ -19,6 +19,7 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use ot_api::{
@@ -44,8 +45,11 @@ use crate::worktrees::{PULL_REFS, WorktreeError, primary_checkout};
 const REMOTE: &str = "origin";
 /// Most entries a size walk visits before it reports what it has so far.
 pub const SIZE_WALK_ENTRIES: usize = 200_000;
-/// The longest a size walk runs.
-const SIZE_WALK_TIME: Duration = Duration::from_secs(10);
+/// The longest all the size walks of one call run together, however many folders there are. Well
+/// under the 60 s a client waits for an answer.
+pub const SIZE_WALK_TIME: Duration = Duration::from_secs(10);
+/// Folders walked at once.
+const SIZE_WALKS_AT_ONCE: usize = 3;
 /// Worktrees inspected at once while listing.
 const INSPECT_PARALLEL: usize = 8;
 const DAY_MILLIS: i64 = 24 * 60 * 60 * 1000;
@@ -270,11 +274,10 @@ pub async fn list(
     Ok(out)
 }
 
-/// The bytes under `path` and whether the walk stopped at `max_entries` or `max_time` first.
+/// The bytes under `path` and whether the walk stopped at `max_entries` or at `until` first.
 /// Symlinks are counted, never followed.
 #[must_use]
-pub fn walk_size(path: &Path, max_entries: usize, max_time: Duration) -> (u64, bool) {
-    let started = Instant::now();
+pub fn walk_size(path: &Path, max_entries: usize, until: Instant) -> (u64, bool) {
     let mut bytes = 0_u64;
     let mut seen = 0_usize;
     let mut pending: Vec<PathBuf> = vec![path.to_path_buf()];
@@ -284,7 +287,7 @@ pub fn walk_size(path: &Path, max_entries: usize, max_time: Duration) -> (u64, b
         };
         for entry in entries.flatten() {
             seen += 1;
-            if seen > max_entries || started.elapsed() > max_time {
+            if seen > max_entries || Instant::now() >= until {
                 return (bytes, true);
             }
             let Ok(kind) = entry.file_type() else {
@@ -300,41 +303,74 @@ pub fn walk_size(path: &Path, max_entries: usize, max_time: Duration) -> (u64, b
     (bytes, false)
 }
 
-/// The sizes of some worktrees, each walked on the blocking pool with a cap. An id that is not a
-/// registered worktree is left out.
+/// [`walk_size`] of each of `paths`, a few at a time and all of them over by `until`; `None` for a
+/// folder that is gone. It blocks.
+#[must_use]
+pub fn walk_sizes(
+    paths: &[PathBuf],
+    max_entries: usize,
+    until: Instant,
+) -> Vec<Option<(u64, bool)>> {
+    let next = AtomicUsize::new(0);
+    let walk = || {
+        let mut walked = Vec::new();
+        loop {
+            let index = next.fetch_add(1, Ordering::Relaxed);
+            let Some(path) = paths.get(index) else {
+                return walked;
+            };
+            let size = path.is_dir().then(|| walk_size(path, max_entries, until));
+            walked.push((index, size));
+        }
+    };
+    // What a walker that panicked had is unknown, never an exact size.
+    let mut sizes = vec![Some((0, true)); paths.len()];
+    std::thread::scope(|scope| {
+        let walkers: Vec<_> = (0..SIZE_WALKS_AT_ONCE.min(paths.len()))
+            .map(|_| scope.spawn(walk))
+            .collect();
+        for (index, size) in walkers.into_iter().filter_map(|w| w.join().ok()).flatten() {
+            sizes[index] = size;
+        }
+    });
+    sizes
+}
+
+/// The folders of the worktrees [`list`] reports, without asking git about any.
+pub async fn folders(store: &Store) -> Result<Vec<PathBuf>, StoreError> {
+    Ok(per_run_worktrees(store, None)
+        .await?
+        .into_iter()
+        .map(|(checkout, _)| PathBuf::from(checkout.path))
+        .collect())
+}
+
+/// The sizes of some worktrees, walked on the blocking pool within [`SIZE_WALK_TIME`] in all. An
+/// id that is not a registered worktree is left out.
 pub async fn sizes(
     store: &Store,
     ids: &[CheckoutId],
 ) -> Result<Vec<AutomationWorktreeSize>, StoreError> {
-    let mut out = Vec::new();
+    let mut found = Vec::new();
     for id in ids {
-        let Some(checkout) = store.get_checkout(*id).await? else {
-            continue;
-        };
-        if !is_per_run(&checkout) {
-            continue;
+        if let Some(checkout) = store.get_checkout(*id).await?.filter(is_per_run) {
+            found.push((*id, PathBuf::from(checkout.path)));
         }
-        let path = PathBuf::from(&checkout.path);
-        let walked = tokio::task::spawn_blocking(move || {
-            path.is_dir()
-                .then(|| walk_size(&path, SIZE_WALK_ENTRIES, SIZE_WALK_TIME))
-        })
+    }
+    let (ids, paths): (Vec<_>, Vec<_>) = found.into_iter().unzip();
+    let until = Instant::now() + SIZE_WALK_TIME;
+    let walked = tokio::task::spawn_blocking(move || walk_sizes(&paths, SIZE_WALK_ENTRIES, until))
         .await
         .map_err(|err| StoreError::Invalid(err.to_string()))?;
-        out.push(match walked {
-            Some((bytes, capped)) => AutomationWorktreeSize {
-                checkout_id: *id,
-                bytes: Some(bytes),
-                capped,
-            },
-            None => AutomationWorktreeSize {
-                checkout_id: *id,
-                bytes: None,
-                capped: false,
-            },
-        });
-    }
-    Ok(out)
+    Ok(ids
+        .into_iter()
+        .zip(walked)
+        .map(|(checkout_id, size)| AutomationWorktreeSize {
+            checkout_id,
+            bytes: size.map(|(bytes, _)| bytes),
+            capped: size.is_some_and(|(_, capped)| capped),
+        })
+        .collect())
 }
 
 /// The refs a branch's merge is judged against: the automation's base branch, the repository's
@@ -956,10 +992,10 @@ mod tests {
         std::fs::write(dir.path().join("a"), vec![0_u8; 100]).expect("file");
         std::fs::write(dir.path().join("sub/b"), vec![0_u8; 50]).expect("file");
         assert_eq!(
-            walk_size(dir.path(), 100, Duration::from_secs(5)),
+            walk_size(dir.path(), 100, Instant::now() + Duration::from_secs(5)),
             (150, false)
         );
-        let (bytes, capped) = walk_size(dir.path(), 1, Duration::from_secs(5));
+        let (bytes, capped) = walk_size(dir.path(), 1, Instant::now() + Duration::from_secs(5));
         assert!(capped && bytes <= 150);
     }
 

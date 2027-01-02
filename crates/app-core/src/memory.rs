@@ -6,7 +6,7 @@ use ot_client::domain::{ChatGoal, GoalAction};
 use ot_client::{
     ComposerDraft, ComposerDraftItem, ComposerDraftTarget, ComposerStash, ComposerStashContent,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -255,6 +255,8 @@ struct Inner {
     reachable: AtomicBool,
     /// `agents.list` times out, as when the daemon never answers that one call.
     agents_time_out: AtomicBool,
+    /// What `storage.summary` answers next; while there is any, `storage.reclaim` times out.
+    storage_summaries: Mutex<VecDeque<Fallible<ot_client::StorageSummary>>>,
     /// Pings asked for, and what the next ones fail with.
     pings: AtomicUsize,
     ping_failure: Mutex<Option<FailureKind>>,
@@ -499,6 +501,7 @@ impl MemoryDaemon {
     pub fn empty() -> Self {
         Self {
             inner: Arc::new(Inner {
+                storage_summaries: Mutex::default(),
                 state: Mutex::new(State {
                     pull_requests: std::collections::HashMap::new(),
                     plans: Vec::new(),
@@ -705,6 +708,18 @@ impl MemoryDaemon {
         } else {
             Err(ClientFailure::unreachable("the daemon is not reachable"))
         }
+    }
+
+    fn storage_summaries(
+        &self,
+    ) -> std::sync::MutexGuard<'_, VecDeque<Fallible<ot_client::StorageSummary>>> {
+        let queue = self.inner.storage_summaries.lock();
+        queue.unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Have the next `storage.reclaim` time out, and `storage.summary` then answer each of `then`.
+    pub fn time_out_reclaim(&self, then: Vec<Fallible<ot_client::StorageSummary>>) {
+        *self.storage_summaries() = then.into();
     }
 
     /// Lose the connection inside the next settle, reactivate, snooze or wake: it is done, and
@@ -2579,6 +2594,27 @@ impl AppClient for MemoryDaemon {
         Err(pull_pages_not_modelled())
     }
 
+    async fn pull_request_files(
+        &self,
+        _repository_id: RepositoryId,
+        _number: u64,
+        _cursor: Option<String>,
+    ) -> Fallible<ot_client::domain::PullRequestFilesPage> {
+        self.reach()?;
+        Err(pull_pages_not_modelled())
+    }
+
+    async fn linked_pull_request_files(
+        &self,
+        _machine: String,
+        _repository_id: RepositoryId,
+        _number: u64,
+        _cursor: Option<String>,
+    ) -> Fallible<ot_client::domain::PullRequestFilesPage> {
+        self.reach()?;
+        Err(pull_pages_not_modelled())
+    }
+
     async fn pull_request_access(
         &self,
         _repository_id: RepositoryId,
@@ -3200,6 +3236,23 @@ impl AppClient for MemoryDaemon {
         self.clear_forge_credential_now(kind, host, repository_id)
     }
 
+    async fn storage_summary(&self) -> Fallible<ot_client::StorageSummary> {
+        self.reach()?;
+        if let Some(next) = self.storage_summaries().pop_front() {
+            return next;
+        }
+        let usage = ot_client::StorageUsage {
+            worktree_bytes: 0,
+            log_bytes: 0,
+            capture_bytes: 0,
+            ..AppClient::storage_usage(self).await?
+        };
+        Ok(ot_client::StorageSummary {
+            usage,
+            reclaim: None,
+        })
+    }
+
     async fn storage_usage(&self) -> Fallible<ot_client::StorageUsage> {
         self.reach()?;
         Ok(ot_client::StorageUsage {
@@ -3212,8 +3265,10 @@ impl AppClient for MemoryDaemon {
             worktree_bytes: 734_003_200,
             worktrees_capped: false,
             worktree_cache_bytes: 0,
+            worktree_cache_capped: false,
             log_bytes: 2_202_010,
             capture_bytes: 41_943_040,
+            captures_capped: false,
             retention: Some(self.retention_now()),
         })
     }
@@ -3339,6 +3394,9 @@ impl AppClient for MemoryDaemon {
 
     async fn storage_reclaim(&self) -> Fallible<ot_client::StorageReclaimed> {
         self.reach()?;
+        if !self.storage_summaries().is_empty() {
+            return Err(ClientFailure::new(FailureKind::TimedOut, "no answer"));
+        }
         Ok(ot_client::StorageReclaimed {
             bytes_before: 52_428_800,
             bytes_after: 29_360_128,

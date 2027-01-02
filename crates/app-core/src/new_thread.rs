@@ -591,7 +591,7 @@ mod tests {
         let ScreenView::Chat { view: chat, .. } = app.view().screen else {
             panic!("chat");
         };
-        let picked = chat.composer.target_groups[0].choices[0].id.clone();
+        let picked = chat.composer.picked_targets[0].id.clone();
         send(
             &mut app,
             Intent::ToggleChatTarget {

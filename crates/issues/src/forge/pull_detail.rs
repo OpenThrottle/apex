@@ -1,12 +1,16 @@
 //! One pull request in full, from each forge (plan 01a2a1b0): its state, branches, description,
-//! mergeability, reviewers, review threads, conversation, checks, commits and changed files with
-//! their patches. A field a forge does not report is `None`; a list it cannot read is `None`
+//! mergeability, reviewers, review threads, conversation, checks and commits. Its files are read by the
+//! page (`pull_files`). A field a forge does not report is `None`; a list it cannot read is `None`
 //! rather than empty.
+//!
+//! Only the pull request's own record has to be read. Any other part that fails is named in
+//! [`PullRequestDetail::missing`] with a reason in plain words, and the rest is returned.
 
 use ot_store::domain::{
-    ForgeKind, MergeMethod, PullRequestCheck, PullRequestCheckState, PullRequestComment,
-    PullRequestCommit, PullRequestDetail, PullRequestFile, PullRequestMergeability, PullRequestRef,
-    PullRequestReviewState, PullRequestReviewThread, PullRequestReviewer, RepositoryPullRequest,
+    ForgeKind, MergeMethod, MissingPullRequestPart, PullRequestCheck, PullRequestCheckState,
+    PullRequestComment, PullRequestCommit, PullRequestDetail, PullRequestFilesPage,
+    PullRequestMergeability, PullRequestPart, PullRequestRef, PullRequestReviewState,
+    PullRequestReviewThread, PullRequestReviewer, RepositoryPullRequest,
     RepositoryPullRequestState,
 };
 use serde::Deserialize;
@@ -14,19 +18,30 @@ use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 use super::cli::parse_json;
+use super::pull_files::gl_changes_count;
 use super::pulls::{AzPull, GlabPull, TeaPull};
 use super::{AzureTracker, ForgejoTracker, GhTracker, GlabTracker};
 use crate::{BoxFuture, IssueError};
 
 /// One pull request with everything its forge says of it.
 pub trait PullRequestDetailSource: Send + Sync {
-    /// Pull request `number` in full. A number the forge does not have is `IssueError::Failed`
-    /// saying so.
+    /// Pull request `number` in full, but for its files: only how many it changes. A number the
+    /// forge does not have is `IssueError::Failed` saying so.
     fn pull_request_detail<'a>(
         &'a self,
         number: u64,
         cancel: &'a CancellationToken,
     ) -> BoxFuture<'a, Result<PullRequestDetail, IssueError>>;
+
+    /// One page of the files `number` changes, with their patches: the first, or the one `cursor`
+    /// (the page before's `next`) asks for. When the pull request moved since that page, the first
+    /// page again, marked `restarted`. A failure is in words for a person.
+    fn pull_request_files<'a>(
+        &'a self,
+        number: u64,
+        cursor: Option<&'a str>,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<PullRequestFilesPage, IssueError>>;
 }
 
 /// What a forge without a reader answers: Bitbucket has no CLI `ot-issues` drives, and no
@@ -40,24 +55,24 @@ pub fn unsupported_pull_request_detail(forge: ForgeKind) -> IssueError {
 }
 
 /// `None` for an empty or blank string.
-fn some(text: impl Into<String>) -> Option<String> {
+pub(super) fn some(text: impl Into<String>) -> Option<String> {
     let text = text.into();
     (!text.trim().is_empty()).then_some(text)
 }
 
 /// The string at JSON pointer `at`, when there is a non-empty one.
-fn text_at(value: &Value, at: &str) -> Option<String> {
+pub(super) fn text_at(value: &Value, at: &str) -> Option<String> {
     value.pointer(at).and_then(Value::as_str).and_then(some)
 }
 
-fn u32_at(value: &Value, at: &str) -> Option<u32> {
+pub(super) fn u32_at(value: &Value, at: &str) -> Option<u32> {
     value
         .pointer(at)
         .and_then(Value::as_u64)
         .and_then(|n| u32::try_from(n).ok())
 }
 
-fn items<'a>(value: &'a Value, at: &str) -> &'a [Value] {
+pub(super) fn items<'a>(value: &'a Value, at: &str) -> &'a [Value] {
     value
         .pointer(at)
         .and_then(Value::as_array)
@@ -70,87 +85,137 @@ fn as_listed<T: serde::de::DeserializeOwned>(raw: &Value) -> Option<T> {
     T::deserialize(raw).ok()
 }
 
-fn not_found(number: u64) -> IssueError {
+pub(super) fn not_found(number: u64) -> IssueError {
     IssueError::Failed(format!("pull request #{number} was not found"))
 }
 
-/// A unified diff of many files split into one patch per file.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) struct FilePatch {
-    pub path: String,
-    pub old_path: Option<String>,
-    pub patch: String,
-    pub additions: u32,
-    pub deletions: u32,
+/// Why `forge` did not give `part`, for a person: no CLI output and no address in it.
+pub(crate) fn plain_reason(forge: ForgeKind, part: PullRequestPart, err: &IssueError) -> String {
+    let (name, what) = (forge.display_name(), part.label());
+    let text = err.to_string().to_lowercase();
+    // Digits alone would match a pull request's number in an address.
+    let says = |signs: &[&str]| signs.iter().any(|sign| text.contains(sign));
+    if part == PullRequestPart::Diff
+        && says(&["too_large", "diff exceeded the maximum", "http 406"])
+    {
+        let many = if text.contains("number of lines") {
+            "lines"
+        } else {
+            "files"
+        };
+        format!("This pull request changes too many {many} for {name} to send its diff")
+    } else if says(&["rate limit", "http 429", "too many requests"]) {
+        format!("{name} is limiting requests right now, so {what} could not be read")
+    } else if says(&[
+        "http 401",
+        "http 403",
+        "unauthorized",
+        "forbidden",
+        "not accessible",
+        "permission",
+        "required scope",
+    ]) {
+        format!("The {name} sign-in in use is not allowed to read {what}")
+    } else if says(&[
+        "http 5",
+        "bad gateway",
+        "gateway time",
+        "service unavailable",
+        "internal server error",
+        "timed out",
+        "timeout",
+    ]) {
+        format!("{name} had a problem of its own and did not send {what}")
+    } else {
+        format!("{name} did not send {what}")
+    }
 }
 
-/// Count the added and removed lines of a patch.
-fn count_lines(patch: &str) -> (u32, u32) {
-    let (mut add, mut del) = (0, 0);
-    for line in patch.lines() {
-        if line.starts_with("+++") || line.starts_with("---") {
-            continue;
-        }
-        if line.starts_with('+') {
-            add += 1;
-        } else if line.starts_with('-') {
-            del += 1;
-        }
-    }
-    (add, del)
+/// The parts of one pull request that could not be read.
+struct Missing {
+    forge: ForgeKind,
+    number: u64,
+    parts: Vec<MissingPullRequestPart>,
 }
 
-/// Split `git diff` / `gh pr diff` output at its `diff --git` lines.
-pub(crate) fn split_unified_diff(diff: &str) -> Vec<FilePatch> {
-    let mut out: Vec<FilePatch> = Vec::new();
-    let mut current: Option<(String, Option<String>, Vec<&str>)> = None;
-    let mut finish = |current: &mut Option<(String, Option<String>, Vec<&str>)>| {
-        if let Some((path, old_path, lines)) = current.take() {
-            let patch = lines.join("\n");
-            let (additions, deletions) = count_lines(&patch);
-            out.push(FilePatch {
-                path,
-                old_path,
-                patch,
-                additions,
-                deletions,
-            });
-        }
-    };
-    for line in diff.lines() {
-        if let Some(rest) = line.strip_prefix("diff --git ") {
-            finish(&mut current);
-            let (old, new) = rest
-                .split_once(" b/")
-                .map_or((rest, rest), |(old, new)| (old, new));
-            let old = old.strip_prefix("a/").unwrap_or(old).to_owned();
-            let new = new.to_owned();
-            let old_path = (old != new).then_some(old);
-            current = Some((new, old_path, vec![line]));
-        } else if let Some((_, _, lines)) = current.as_mut() {
-            lines.push(line);
+impl Missing {
+    const fn new(forge: ForgeKind, number: u64) -> Self {
+        Self {
+            forge,
+            number,
+            parts: Vec::new(),
         }
     }
-    finish(&mut current);
-    out
+
+    fn add(&mut self, part: PullRequestPart, err: &IssueError) {
+        tracing::warn!(
+            forge = self.forge.display_name(), number = self.number, ?part, %err,
+            "could not read a part of a pull request"
+        );
+        self.parts.push(MissingPullRequestPart {
+            part,
+            reason: plain_reason(self.forge, part, err),
+        });
+    }
+
+    /// What was read, or its default with `parts` marked missing.
+    ///
+    /// # Errors
+    /// Only when the whole read was cancelled.
+    fn or_default<T: Default>(
+        &mut self,
+        parts: &[PullRequestPart],
+        read: Result<T, IssueError>,
+    ) -> Result<T, IssueError> {
+        match read {
+            Ok(read) => Ok(read),
+            Err(IssueError::Cancelled) => Err(IssueError::Cancelled),
+            Err(err) => {
+                for part in parts {
+                    self.add(*part, &err);
+                }
+                Ok(T::default())
+            }
+        }
+    }
+
+    fn mark(self, detail: &mut PullRequestDetail) {
+        for missing in self.parts {
+            detail.mark_missing(missing.part, missing.reason);
+        }
+    }
 }
 
-/// A `Some(files)` joined with the patches of the same path.
-fn attach_patches(files: &mut [PullRequestFile], patches: Vec<FilePatch>) {
-    for file in files {
-        if let Some(found) = patches.iter().find(|p| p.path == file.path) {
-            file.patch = some(found.patch.clone());
-            file.additions.get_or_insert(found.additions);
-            file.deletions.get_or_insert(found.deletions);
-        }
+/// `value`, when it has the list at JSON pointer `at` that was asked for: an error a CLI printed
+/// as its answer is not an empty list.
+pub(super) fn with_list(cli: &str, value: Value, at: &str) -> Result<Value, IssueError> {
+    if value.pointer(at).is_some_and(Value::is_array) {
+        return Ok(value);
     }
+    let start: String = value.to_string().chars().take(300).collect();
+    Err(IssueError::Failed(format!(
+        "{cli} printed something else than a list: {start}"
+    )))
 }
 
 // --- GitHub ---
 
 const GH_DETAIL_FIELDS: &str = "number,title,state,isDraft,baseRefName,headRefName,baseRefOid,\
 headRefOid,isCrossRepository,author,body,url,createdAt,updatedAt,mergeable,mergeStateStatus,reviewRequests,\
-latestReviews,labels,comments,statusCheckRollup,commits,files";
+latestReviews,labels,comments,statusCheckRollup,commits,changedFiles";
+
+/// The pull request's own record, without the lists `gh` reads for [`GH_PART_FIELDS`].
+const GH_OWN_FIELDS: &str = "number,title,state,isDraft,baseRefName,headRefName,baseRefOid,\
+headRefOid,isCrossRepository,author,body,url,createdAt,updatedAt,mergeable,mergeStateStatus,labels,changedFiles";
+
+/// The lists one failing of which (a token that may not read checks) fails all of
+/// [`GH_DETAIL_FIELDS`], and the part each belongs to.
+const GH_PART_FIELDS: [(PullRequestPart, &str); 4] = [
+    (PullRequestPart::Approvals, "reviewRequests,latestReviews"),
+    (PullRequestPart::Comments, "comments"),
+    (PullRequestPart::Checks, "statusCheckRollup"),
+    (PullRequestPart::Commits, "commits"),
+];
 
 const GH_THREADS_QUERY: &str = "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100){nodes{id isResolved path line originalLine comments(first:100){nodes{id body createdAt author{login}}}}}}}}";
 
@@ -193,8 +258,7 @@ struct GhDetail {
     status_check_rollup: Vec<Value>,
     #[serde(default)]
     commits: Vec<GhCommit>,
-    #[serde(default)]
-    files: Vec<GhFile>,
+    changed_files: Option<u32>,
     auto_merge_request: Option<Value>,
 }
 
@@ -232,14 +296,6 @@ struct GhCommit {
 struct GhCommitAuthor {
     login: Option<String>,
     name: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-struct GhFile {
-    #[serde(default)]
-    path: String,
-    additions: Option<u32>,
-    deletions: Option<u32>,
 }
 
 fn gh_check(raw: &Value) -> Option<PullRequestCheck> {
@@ -300,6 +356,7 @@ fn gh_detail(raw: GhDetail) -> PullRequestDetail {
     }
     PullRequestDetail {
         awaiting_runs: None,
+        missing: Vec::new(),
         number: raw.number,
         title: raw.title,
         url: raw.url,
@@ -368,24 +425,17 @@ fn gh_detail(raw: GhDetail) -> PullRequestDetail {
                 author: c.authors.into_iter().find_map(|a| a.login.or(a.name)),
             })
             .collect(),
-        files: raw
-            .files
-            .into_iter()
-            .map(|f| PullRequestFile {
-                path: f.path,
-                old_path: None,
-                additions: f.additions,
-                deletions: f.deletions,
-                patch: None,
-            })
-            .collect(),
+        changed_files: raw.changed_files,
+        files: Vec::new(),
+        files_left_out: None,
     }
 }
 
 fn gh_threads(out: &str) -> Result<Vec<PullRequestReviewThread>, IssueError> {
     let value: Value = parse_json("gh", out)?;
-    let nodes = items(&value, "/data/repository/pullRequest/reviewThreads/nodes");
-    Ok(nodes
+    let at = "/data/repository/pullRequest/reviewThreads/nodes";
+    let value = with_list("gh", value, at)?;
+    Ok(items(&value, at)
         .iter()
         .map(|node| PullRequestReviewThread {
             id: text_at(node, "/id"),
@@ -422,27 +472,69 @@ fn gh_merge_methods(out: &str) -> Option<Vec<MergeMethod>> {
 }
 
 impl GhTracker {
-    async fn detail(
+    async fn view_fields(
+        &self,
+        id: &str,
+        fields: &str,
+        cancel: &CancellationToken,
+    ) -> Result<Value, IssueError> {
+        let out = self
+            .gh(&["pr", "view", id, "--json", fields], None, cancel)
+            .await?;
+        parse_json("gh", &out)
+    }
+
+    /// `gh pr view` of everything at once; when that fails, of the pull request's own record and
+    /// then of each list apart, so only the list that fails is missing.
+    async fn view_detail(
         &self,
         number: u64,
+        missing: &mut Missing,
         cancel: &CancellationToken,
-    ) -> Result<PullRequestDetail, IssueError> {
+    ) -> Result<GhDetail, IssueError> {
         let id = number.to_string();
-        let args = ["pr", "view", &id, "--json", GH_DETAIL_FIELDS];
-        let out = match self.gh(&args, None, cancel).await {
+        let whole = match self.view_fields(&id, GH_DETAIL_FIELDS, cancel).await {
+            Err(IssueError::Failed(why)) if !why.contains("Could not resolve to a PullRequest") => {
+                let mut own = self.view_fields(&id, GH_OWN_FIELDS, cancel).await;
+                if let Ok(Value::Object(own)) = &mut own {
+                    tracing::debug!(number, why, "reading a pull request list by list");
+                    for (part, fields) in GH_PART_FIELDS {
+                        let read = self.view_fields(&id, fields, cancel).await;
+                        if let Value::Object(read) = missing.or_default(&[part], read)? {
+                            own.extend(read);
+                        }
+                    }
+                }
+                own
+            }
+            whole => whole,
+        };
+        let whole = match whole {
             Err(IssueError::NotFound(_)) => return Err(not_found(number)),
             Err(IssueError::Failed(why)) if why.contains("Could not resolve to a PullRequest") => {
                 return Err(not_found(number));
             }
             other => other?,
         };
-        let mut detail = gh_detail(parse_json("gh", &out)?);
+        serde_json::from_value(whole)
+            .map_err(|err| IssueError::Failed(format!("gh printed something unexpected: {err}")))
+    }
+
+    async fn detail(
+        &self,
+        number: u64,
+        cancel: &CancellationToken,
+    ) -> Result<PullRequestDetail, IssueError> {
+        let mut missing = Missing::new(ForgeKind::GitHub, number);
+        let mut detail = gh_detail(self.view_detail(number, &mut missing, cancel).await?);
         let threads = self
             .graphql_with(GH_THREADS_QUERY, Some(number), None, &[], cancel)
-            .await?;
-        detail.review_threads = Some(gh_threads(&threads)?);
-        // The repository's settings say which methods it allows; a failed read leaves them unsaid.
-        detail.allowed_merge_methods = match self
+            .await
+            .and_then(|out| gh_threads(&out));
+        detail.review_threads =
+            Some(missing.or_default(&[PullRequestPart::ReviewThreads], threads)?);
+        // The repository's settings say which methods it allows.
+        let methods = self
             .gh(
                 &[
                     "repo",
@@ -454,12 +546,10 @@ impl GhTracker {
                 cancel,
             )
             .await
-        {
-            Ok(out) => gh_merge_methods(&out),
-            Err(_) => None,
-        };
-        let diff = self.gh(&["pr", "diff", &id], None, cancel).await?;
-        attach_patches(&mut detail.files, split_unified_diff(&diff));
+            .map(|out| gh_merge_methods(&out));
+        detail.allowed_merge_methods =
+            missing.or_default(&[PullRequestPart::MergeMethods], methods)?;
+        missing.mark(&mut detail);
         Ok(detail)
     }
 }
@@ -534,6 +624,16 @@ impl GlabTracker {
         parse_json("glab", &out)
     }
 
+    /// [`Self::mr`] for an answer that must have a list at `at`.
+    async fn mr_list(
+        &self,
+        endpoint: &str,
+        at: &str,
+        cancel: &CancellationToken,
+    ) -> Result<Value, IssueError> {
+        with_list("glab", self.mr(endpoint, cancel).await?, at)
+    }
+
     async fn detail(
         &self,
         number: u64,
@@ -545,32 +645,33 @@ impl GlabTracker {
             Err(IssueError::Failed(why)) if why.contains("404") => return Err(not_found(number)),
             other => other?,
         };
-        let approvals = self.mr(&format!("{base}/approvals"), cancel).await?;
+        let mut missing = Missing::new(ForgeKind::GitLab, number);
+        let approvals = self
+            .mr_list(&format!("{base}/approvals"), "/approved_by", cancel)
+            .await;
+        let approvals = missing.or_default(&[PullRequestPart::Approvals], approvals)?;
         let discussions = self
-            .mr(&format!("{base}/discussions?per_page=100"), cancel)
-            .await?;
+            .mr_list(&format!("{base}/discussions?per_page=100"), "", cancel)
+            .await;
+        let discussions = missing.or_default(
+            &[PullRequestPart::ReviewThreads, PullRequestPart::Comments],
+            discussions,
+        )?;
         let commits = self
-            .mr(&format!("{base}/commits?per_page=100"), cancel)
-            .await?;
-        let changes = self.mr(&format!("{base}/changes"), cancel).await?;
+            .mr_list(&format!("{base}/commits?per_page=100"), "", cancel)
+            .await;
+        let commits = missing.or_default(&[PullRequestPart::Commits], commits)?;
         let jobs = match raw.pointer("/head_pipeline/id").and_then(Value::as_u64) {
-            Some(id) => Some(
-                self.mr(
-                    &format!("projects/:fullpath/pipelines/{id}/jobs?per_page=100"),
-                    cancel,
-                )
-                .await?,
-            ),
+            Some(id) => {
+                let endpoint = format!("projects/:fullpath/pipelines/{id}/jobs?per_page=100");
+                let jobs = self.mr_list(&endpoint, "", cancel).await;
+                Some(missing.or_default(&[PullRequestPart::Checks], jobs)?)
+            }
             None => None,
         };
-        Ok(gl_detail(
-            &raw,
-            &approvals,
-            &discussions,
-            &commits,
-            &changes,
-            jobs.as_ref(),
-        ))
+        let mut detail = gl_detail(&raw, &approvals, &discussions, &commits, jobs.as_ref());
+        missing.mark(&mut detail);
+        Ok(detail)
     }
 }
 
@@ -579,7 +680,6 @@ fn gl_detail(
     approvals: &Value,
     discussions: &Value,
     commits: &Value,
-    changes: &Value,
     jobs: Option<&Value>,
 ) -> PullRequestDetail {
     let approved: Vec<String> = items(approvals, "/approved_by")
@@ -621,24 +721,9 @@ fn gl_detail(
         None
     };
     let (review_threads, comments) = gl_discussions(discussions);
-    let files = items(changes, "/changes")
-        .iter()
-        .filter_map(|change| {
-            let path = text_at(change, "/new_path")?;
-            let old = text_at(change, "/old_path").filter(|old| *old != path);
-            let patch = text_at(change, "/diff");
-            let counts = patch.as_deref().map(count_lines);
-            Some(PullRequestFile {
-                path,
-                old_path: old,
-                additions: counts.map(|c| c.0),
-                deletions: counts.map(|c| c.1),
-                patch,
-            })
-        })
-        .collect();
     PullRequestDetail {
         awaiting_runs: None,
+        missing: Vec::new(),
         number: raw.get("iid").and_then(Value::as_u64).unwrap_or_default(),
         title: text_at(raw, "/title").unwrap_or_default(),
         url: text_at(raw, "/web_url").unwrap_or_default(),
@@ -704,7 +789,9 @@ fn gl_detail(
                 })
             })
             .collect(),
-        files,
+        changed_files: gl_changes_count(raw).0,
+        files: Vec::new(),
+        files_left_out: None,
     }
 }
 
@@ -764,13 +851,47 @@ fn tea_threads(comments: &[Value]) -> Vec<PullRequestReviewThread> {
 }
 
 impl ForgejoTracker {
-    async fn get(
+    pub(super) async fn read_json(
         &self,
         login: &str,
         endpoint: &str,
         cancel: &CancellationToken,
     ) -> Result<Value, IssueError> {
         self.api(login, "GET", endpoint, None, cancel).await
+    }
+
+    /// [`Self::get`] for a list. Gitea prints `null` for some empty ones.
+    pub(super) async fn get_list(
+        &self,
+        login: &str,
+        endpoint: &str,
+        cancel: &CancellationToken,
+    ) -> Result<Value, IssueError> {
+        match self.read_json(login, endpoint, cancel).await? {
+            Value::Null => Ok(Value::Array(Vec::new())),
+            found => with_list("tea api", found, ""),
+        }
+    }
+
+    /// The line comments of `reviews`, read one review at a time.
+    async fn review_comments(
+        &self,
+        login: &str,
+        base: &str,
+        reviews: &Value,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<Value>, IssueError> {
+        let mut all = Vec::new();
+        for review in reviews.as_array().map_or(&[][..], Vec::as_slice) {
+            let has = review.get("comments_count").and_then(Value::as_u64) > Some(0);
+            if let (true, Some(id)) = (has, review.get("id").and_then(Value::as_u64)) {
+                let found = self
+                    .get_list(login, &format!("{base}/reviews/{id}/comments"), cancel)
+                    .await?;
+                all.extend(found.as_array().cloned().unwrap_or_default());
+            }
+        }
+        Ok(all)
     }
 
     async fn detail(
@@ -781,57 +902,63 @@ impl ForgejoTracker {
         let login = self.login(cancel).await?;
         let repo = self.repo_path();
         let base = format!("{repo}/pulls/{number}");
-        let raw = match self.get(&login, &base, cancel).await {
+        let raw = match self.read_json(&login, &base, cancel).await {
             Err(IssueError::NotFound(_)) => return Err(not_found(number)),
             other => other?,
         };
-        let reviews = self
-            .get(&login, &format!("{base}/reviews?limit=50"), cancel)
-            .await?;
-        let mut review_comments = Vec::new();
-        for review in reviews.as_array().map_or(&[][..], Vec::as_slice) {
-            let has = review.get("comments_count").and_then(Value::as_u64) > Some(0);
-            if let (true, Some(id)) = (has, review.get("id").and_then(Value::as_u64)) {
-                let found = self
-                    .get(&login, &format!("{base}/reviews/{id}/comments"), cancel)
-                    .await?;
-                review_comments.extend(found.as_array().cloned().unwrap_or_default());
-            }
+        // `tea api` may print the server's error as its answer.
+        if raw.get("number").and_then(Value::as_u64).is_none() {
+            let why = text_at(&raw, "/message").unwrap_or_else(|| "no pull request".to_owned());
+            return Err(IssueError::Failed(format!("tea api printed: {why}")));
         }
+        let mut missing = Missing::new(ForgeKind::Forgejo, number);
+        let reviews = self
+            .get_list(&login, &format!("{base}/reviews?limit=50"), cancel)
+            .await;
+        // The line comments are found through the reviews.
+        let reviews = missing.or_default(
+            &[PullRequestPart::Approvals, PullRequestPart::ReviewThreads],
+            reviews,
+        )?;
+        let review_comments = self.review_comments(&login, &base, &reviews, cancel).await;
+        let review_comments =
+            missing.or_default(&[PullRequestPart::ReviewThreads], review_comments)?;
         let conversation = self
-            .get(&login, &format!("{repo}/issues/{number}/comments"), cancel)
-            .await?;
+            .get_list(&login, &format!("{repo}/issues/{number}/comments"), cancel)
+            .await;
+        let conversation = missing.or_default(&[PullRequestPart::Comments], conversation)?;
         let commits = self
-            .get(&login, &format!("{base}/commits?limit=50"), cancel)
-            .await?;
-        let files = self
-            .get(&login, &format!("{base}/files?limit=50"), cancel)
-            .await?;
-        let head_sha = text_at(&raw, "/head/sha");
-        let status = match &head_sha {
-            Some(sha) => Some(
-                self.get(&login, &format!("{repo}/commits/{sha}/status"), cancel)
-                    .await?,
-            ),
+            .get_list(&login, &format!("{base}/commits?limit=50"), cancel)
+            .await;
+        let commits = missing.or_default(&[PullRequestPart::Commits], commits)?;
+        let status = match text_at(&raw, "/head/sha") {
+            Some(sha) => {
+                let status = self
+                    .read_json(&login, &format!("{repo}/commits/{sha}/status"), cancel)
+                    .await
+                    .and_then(|status| {
+                        // No status at all is `null`, or has no list in it.
+                        let none =
+                            status.is_null() || status.get("statuses").is_some_and(Value::is_null);
+                        if none {
+                            Ok(Value::Null)
+                        } else {
+                            with_list("tea api", status, "/statuses")
+                        }
+                    });
+                Some(missing.or_default(&[PullRequestPart::Checks], status)?)
+            }
             None => None,
         };
-        let diff = self
-            .tea(
-                &["api", "--login", &login, &format!("{base}.diff")],
-                None,
-                cancel,
-            )
-            .await?;
         let mut detail = tea_detail(
             &raw,
             &reviews,
             &review_comments,
             &conversation,
             &commits,
-            &files,
             status.as_ref(),
         );
-        attach_patches(&mut detail.files, split_unified_diff(&diff));
+        missing.mark(&mut detail);
         Ok(detail)
     }
 }
@@ -842,7 +969,6 @@ fn tea_detail(
     review_comments: &[Value],
     conversation: &Value,
     commits: &Value,
-    files: &Value,
     status: Option<&Value>,
 ) -> PullRequestDetail {
     let merged = raw.get("merged").and_then(Value::as_bool) == Some(true);
@@ -877,6 +1003,7 @@ fn tea_detail(
     }
     PullRequestDetail {
         awaiting_runs: None,
+        missing: Vec::new(),
         number: raw
             .get("number")
             .and_then(Value::as_u64)
@@ -959,20 +1086,9 @@ fn tea_detail(
                 })
             })
             .collect(),
-        files: files
-            .as_array()
-            .map_or(&[][..], Vec::as_slice)
-            .iter()
-            .filter_map(|f| {
-                Some(PullRequestFile {
-                    path: text_at(f, "/filename")?,
-                    old_path: text_at(f, "/previous_filename"),
-                    additions: u32_at(f, "/additions"),
-                    deletions: u32_at(f, "/deletions"),
-                    patch: None,
-                })
-            })
-            .collect(),
+        changed_files: u32_at(raw, "/changed_files"),
+        files: Vec::new(),
+        files_left_out: None,
     }
 }
 
@@ -1049,6 +1165,7 @@ impl AzureTracker {
         &self,
         resource: &str,
         extra: &[String],
+        query: &[String],
         cancel: &CancellationToken,
     ) -> Result<Value, IssueError> {
         let mut route = vec![
@@ -1066,6 +1183,10 @@ impl AzureTracker {
             "--route-parameters",
         ];
         args.extend(route.iter().map(String::as_str));
+        if !query.is_empty() {
+            args.push("--query-parameters");
+            args.extend(query.iter().map(String::as_str));
+        }
         args.extend(["--api-version", "7.1"]);
         let out = self.az(&args, cancel).await?;
         parse_json("az", &out)
@@ -1089,29 +1210,39 @@ impl AzureTracker {
             return Err(not_found(number));
         }
         let pull = vec![format!("pullRequestId={number}")];
-        let threads = self.invoke("pullRequestThreads", &pull, cancel).await?;
-        let commits = self.invoke("pullRequestCommits", &pull, cancel).await?;
-        let iterations = self.invoke("pullRequestIterations", &pull, cancel).await?;
-        let changes = match items(&iterations, "/value")
-            .iter()
-            .filter_map(|i| i.get("id").and_then(Value::as_u64))
-            .max()
-        {
-            Some(last) => {
-                let mut route = pull.clone();
-                route.push(format!("iterationId={last}"));
-                Some(
-                    self.invoke("pullRequestIterationChanges", &route, cancel)
-                        .await?,
-                )
-            }
-            None => None,
-        };
-        let policies_out = self
+        let mut missing = Missing::new(ForgeKind::AzureDevOps, number);
+        let threads = self
+            .invoke_list("pullRequestThreads", &pull, &[], "/value", cancel)
+            .await;
+        let threads = missing.or_default(
+            &[PullRequestPart::ReviewThreads, PullRequestPart::Comments],
+            threads,
+        )?;
+        let commits = self
+            .invoke_list("pullRequestCommits", &pull, &[], "/value", cancel)
+            .await;
+        let commits = missing.or_default(&[PullRequestPart::Commits], commits)?;
+        let policies = self
             .az(&["repos", "pr", "policy", "list", "--id", &id], cancel)
-            .await?;
-        let policies: Value = parse_json("az", &policies_out)?;
-        Ok(self.az_detail(&raw, &threads, &commits, changes.as_ref(), &policies))
+            .await
+            .and_then(|out| parse_json("az", &out))
+            .and_then(|policies| with_list("az", policies, ""));
+        let policies = missing.or_default(&[PullRequestPart::Checks], policies)?;
+        let mut detail = self.az_detail(&raw, &threads, &commits, &policies);
+        missing.mark(&mut detail);
+        Ok(detail)
+    }
+
+    /// [`Self::invoke`] for an answer that must have a list at `at`.
+    pub(super) async fn invoke_list(
+        &self,
+        resource: &str,
+        extra: &[String],
+        query: &[String],
+        at: &str,
+        cancel: &CancellationToken,
+    ) -> Result<Value, IssueError> {
+        with_list("az", self.invoke(resource, extra, query, cancel).await?, at)
     }
 
     fn az_detail(
@@ -1119,7 +1250,6 @@ impl AzureTracker {
         raw: &Value,
         threads: &Value,
         commits: &Value,
-        changes: Option<&Value>,
         policies: &Value,
     ) -> PullRequestDetail {
         let number = raw
@@ -1129,6 +1259,7 @@ impl AzureTracker {
         let (review_threads, comments) = az_threads(threads);
         PullRequestDetail {
             awaiting_runs: None,
+            missing: Vec::new(),
             number,
             title: text_at(raw, "/title").unwrap_or_default(),
             url: format!("{}/pullrequest/{number}", self.web_url),
@@ -1207,25 +1338,9 @@ impl AzureTracker {
                     })
                 })
                 .collect(),
-            // `az` has no patches or line counts.
-            files: changes
-                .map(|changes| {
-                    items(changes, "/changeEntries")
-                        .iter()
-                        .filter_map(|entry| {
-                            let path = text_at(entry, "/item/path")?;
-                            Some(PullRequestFile {
-                                path: path.trim_start_matches('/').to_owned(),
-                                old_path: text_at(entry, "/originalPath")
-                                    .map(|p| p.trim_start_matches('/').to_owned()),
-                                additions: None,
-                                deletions: None,
-                                patch: None,
-                            })
-                        })
-                        .collect()
-                })
-                .unwrap_or_default(),
+            changed_files: None,
+            files: Vec::new(),
+            files_left_out: None,
         }
     }
 }
@@ -1244,6 +1359,15 @@ macro_rules! detail_source {
                         .map_err(|err| super::pulls::how_to_fix($forge, err))
                 })
             }
+
+            fn pull_request_files<'a>(
+                &'a self,
+                number: u64,
+                cursor: Option<&'a str>,
+                cancel: &'a CancellationToken,
+            ) -> BoxFuture<'a, Result<PullRequestFilesPage, IssueError>> {
+                Box::pin(self.files_page(number, cursor, cancel))
+            }
         }
     };
 }
@@ -1261,10 +1385,8 @@ mod tests {
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
     const GH: &str = include_str!("pull_fixtures/github_detail.json");
-    const GH_DIFF: &str = include_str!("pull_fixtures/github_detail.diff");
     const GL: &str = include_str!("pull_fixtures/gitlab_detail.json");
     const TEA: &str = include_str!("pull_fixtures/forgejo_detail.json");
-    const TEA_DIFF: &str = include_str!("pull_fixtures/forgejo_detail.diff");
     const AZ: &str = include_str!("pull_fixtures/azure_detail.json");
 
     /// A shell `cat` of `text`, for a stub's answer.
@@ -1280,28 +1402,14 @@ mod tests {
         serde_json::from_str(text)
     }
 
-    #[test]
-    fn a_diff_splits_into_one_patch_per_file() {
-        let patches = split_unified_diff(GH_DIFF);
-        assert_eq!(
-            patches.iter().map(|p| p.path.as_str()).collect::<Vec<_>>(),
-            ["README.md", "src/lib.rs"]
-        );
-        assert_eq!((patches[1].additions, patches[1].deletions), (2, 1));
-        assert!(patches[1].patch.starts_with("diff --git a/src/lib.rs"));
-        assert!(patches[1].patch.contains("+newer"));
-        assert!(!patches[0].patch.contains("newer"));
-    }
-
     #[tokio::test]
     async fn github_reads_a_pull_request_in_full() -> TestResult {
         let whole = fixture(GH)?;
         let bin = Bin::new()?;
         let script = format!(
-            "case \"$1 $2\" in\n'pr view') {};;\n'api graphql') {};;\n'pr diff') {};;\nesac",
+            "case \"$1 $2\" in\n'pr view') {};;\n'api graphql') {};;\nesac",
             part(&whole, "view"),
             part(&whole, "threads"),
-            say(GH_DIFF),
         );
         let mut tracker = GhTracker::new(bin.path().to_path_buf(), None).with_repo("o/r");
         tracker.gh = bin.stub("gh", &script)?.into_os_string();
@@ -1382,13 +1490,8 @@ mod tests {
             Some("https://github.com/OpenThrottle/apex/actions/runs/1")
         );
         assert_eq!(pull.commits[0].author.as_deref(), Some("visormatt"));
-        let lib = pull
-            .files
-            .iter()
-            .find(|f| f.path == "src/lib.rs")
-            .ok_or("lib")?;
-        assert_eq!((lib.additions, lib.deletions), (Some(2), Some(1)));
-        assert!(lib.patch.as_deref().is_some_and(|p| p.contains("+newer")));
+        // The files are read on their own, and the forge only says how many there are.
+        assert_eq!((pull.files.len(), pull.changed_files), (0, Some(2)));
         Ok(())
     }
 
@@ -1417,12 +1520,11 @@ mod tests {
         let whole = fixture(GL)?;
         let bin = Bin::new()?;
         let script = format!(
-            "case \"$4\" in\n*/approvals) {};;\n*/discussions*) {};;\n*/commits*) {};;\n*/changes) {};;\n\
+            "case \"$4\" in\n*/approvals) {};;\n*/discussions*) {};;\n*/commits*) {};;\n\
              */pipelines/99/jobs*) {};;\n*/merge_requests/4817) {};;\nesac",
             part(&whole, "approvals"),
             part(&whole, "discussions"),
             part(&whole, "commits"),
-            part(&whole, "changes"),
             part(&whole, "jobs"),
             part(&whole, "mr"),
         );
@@ -1485,12 +1587,6 @@ mod tests {
             ]
         );
         assert_eq!(pull.commits[0].headline, "chore(deps): update keyring");
-        assert_eq!(pull.files[0].path, "go.mod");
-        assert_eq!(
-            (pull.files[0].additions, pull.files[0].deletions),
-            (Some(1), Some(1))
-        );
-        assert_eq!(pull.files[1].old_path.as_deref(), Some("a.txt"));
         Ok(())
     }
 
@@ -1501,16 +1597,14 @@ mod tests {
         let script = format!(
             "case \"$1\" in\nlogin) echo '[{{\"name\":\"main\",\"url\":\"https://codeberg.org\"}}]';;\n\
              *) case \"$4\" in\n*/reviews/5/comments) {};;\n*/reviews/7/comments) {};;\n*/reviews?*) {};;\n\
-             */issues/*/comments) {};;\n*/commits/*/status) {};;\n*/commits?*) {};;\n*/files?*) {};;\n\
-             *.diff) {};;\n*/pulls/15737) {};;\nesac;;\nesac",
+             */issues/*/comments) {};;\n*/commits/*/status) {};;\n*/commits?*) {};;\n\
+             */pulls/15737) {};;\nesac;;\nesac",
             say(&whole["review_comments"]["5"].to_string()),
             say(&whole["review_comments"]["7"].to_string()),
             part(&whole, "reviews"),
             part(&whole, "conversation"),
             part(&whole, "status"),
             part(&whole, "commits"),
-            part(&whole, "files"),
-            say(TEA_DIFF),
             part(&whole, "pull"),
         );
         let mut tracker = ForgejoTracker::for_remote(
@@ -1556,14 +1650,6 @@ mod tests {
         assert_eq!(checks[0].url.as_deref(), Some("https://ci.example/9"));
         assert_eq!(checks[1].url, None);
         assert_eq!(pull.commits[0].headline, "fix: mariadb");
-        assert_eq!(pull.files[1].old_path.as_deref(), Some("old/name.yml"));
-        assert!(
-            pull.files[0]
-                .patch
-                .as_deref()
-                .is_some_and(|p| p.contains("10.6"))
-        );
-        assert_eq!(pull.files[1].patch, None);
         Ok(())
     }
 
@@ -1573,14 +1659,11 @@ mod tests {
         let bin = Bin::new()?;
         let script = format!(
             "case \"$1 $2 $3\" in\n'repos pr show') {};;\n'repos pr policy') {};;\n*) case \"$6\" in\n\
-             pullRequestThreads) {};;\npullRequestCommits) {};;\npullRequestIterations) {};;\n\
-             pullRequestIterationChanges) {};;\nesac;;\nesac",
+             pullRequestThreads) {};;\npullRequestCommits) {};;\nesac;;\nesac",
             part(&whole, "show"),
             part(&whole, "policies"),
             part(&whole, "threads"),
             part(&whole, "commits"),
-            part(&whole, "iterations"),
-            part(&whole, "changes"),
         );
         let mut tracker = AzureTracker::for_remote(
             bin.path().to_path_buf(),
@@ -1642,20 +1725,338 @@ mod tests {
             ]
         );
         assert_eq!(pull.commits[0].headline, "Guard the launch");
-        assert_eq!(pull.files[1].path, "src/new.rs");
-        assert_eq!(pull.files[1].old_path.as_deref(), Some("src/old.rs"));
-        // `az` has no patches or line counts: None, not a guess.
-        assert_eq!(
-            (pull.files[0].patch.as_deref(), pull.files[0].additions),
-            (None, None)
+        Ok(())
+    }
+
+    /// A CLI that fails as one does when its server refuses.
+    const REFUSED: &str = "echo 'HTTP 403: Forbidden (https://api.example/pulls/1)' >&2; exit 1";
+    /// A stub's script from `(pattern, answer)` cases on `on`, the case `failing` answering
+    /// `failure`.
+    fn cases(on: &str, answers: &[(&str, String)], failing: &str, failure: &str) -> String {
+        let mut script = format!("case \"{on}\" in\n");
+        for (pattern, answer) in answers {
+            let answer = if *pattern == failing { failure } else { answer };
+            script.push_str(&format!("{pattern}) {answer}\n;;\n"));
+        }
+        script.push_str("esac");
+        script
+    }
+
+    fn parts(pull: &PullRequestDetail) -> Vec<PullRequestPart> {
+        pull.missing.iter().map(|missing| missing.part).collect()
+    }
+
+    /// No part that is missing holds anything that reads as "none" or "passed", and its reason
+    /// has no CLI output in it.
+    fn assert_unknown(pull: &PullRequestDetail) {
+        assert!(!pull.title.is_empty(), "the rest is readable");
+        for missing in &pull.missing {
+            let why = &missing.reason;
+            assert!(!why.contains("http") && !why.contains("HTTP"), "{why}");
+            match missing.part {
+                PullRequestPart::ReviewThreads => assert_eq!(pull.review_threads, None),
+                PullRequestPart::Checks => assert_eq!(pull.checks, None),
+                _ => {}
+            }
+        }
+    }
+
+    async fn github(failing: &str, failure: &str) -> Result<PullRequestDetail, IssueError> {
+        let whole = fixture(GH).map_err(|err| IssueError::Failed(err.to_string()))?;
+        let view = &whole["view"];
+        let only = |keys: &[&str]| {
+            let mut out = serde_json::Map::new();
+            for key in keys {
+                out.insert((*key).to_owned(), view[*key].clone());
+            }
+            say(&Value::Object(out).to_string())
+        };
+        let mut own = view.clone();
+        if let Some(own) = own.as_object_mut() {
+            for key in [
+                "reviewRequests",
+                "latestReviews",
+                "comments",
+                "statusCheckRollup",
+                "commits",
+            ] {
+                own.remove(key);
+            }
+        }
+        // `gh pr view` of everything fails when one of its lists does.
+        let list = [
+            "reviewRequests,latestReviews",
+            "comments",
+            "statusCheckRollup",
+            "commits",
+        ]
+        .contains(&failing);
+        let (fields, own_fields) = (
+            format!("'pr view {GH_DETAIL_FIELDS}'"),
+            format!("'pr view {GH_OWN_FIELDS}'"),
         );
-        // The iteration asked for is the last.
+        let answers = [
+            (
+                fields.as_str(),
+                if list {
+                    failure.to_owned()
+                } else {
+                    part(&whole, "view")
+                },
+            ),
+            (own_fields.as_str(), say(&own.to_string())),
+            (
+                "'pr view reviewRequests,latestReviews'",
+                only(&["reviewRequests", "latestReviews"]),
+            ),
+            ("'pr view comments'", only(&["comments"])),
+            ("'pr view statusCheckRollup'", only(&["statusCheckRollup"])),
+            ("'pr view commits'", only(&["commits"])),
+            ("'api graphql '*", part(&whole, "threads")),
+            (
+                "'repo view '*",
+                say(
+                    r#"{"mergeCommitAllowed":true,"squashMergeAllowed":true,"rebaseMergeAllowed":false}"#,
+                ),
+            ),
+        ];
+        let failing = if list {
+            format!("'pr view {failing}'")
+        } else {
+            failing.to_owned()
+        };
+        let script = cases("$1 $2 $5", &answers, &failing, failure);
+        let io = |err: std::io::Error| IssueError::Failed(err.to_string());
+        let bin = Bin::new().map_err(io)?;
+        let mut tracker = GhTracker::new(bin.path().to_path_buf(), None).with_repo("o/r");
+        tracker.gh = bin.stub("gh", &script).map_err(io)?.into_os_string();
+        tracker
+            .pull_request_detail(293, &CancellationToken::new())
+            .await
+    }
+
+    #[tokio::test]
+    async fn github_names_the_one_part_it_did_not_give() -> TestResult {
+        for (failing, part) in [
+            ("reviewRequests,latestReviews", PullRequestPart::Approvals),
+            ("comments", PullRequestPart::Comments),
+            ("statusCheckRollup", PullRequestPart::Checks),
+            ("commits", PullRequestPart::Commits),
+            ("'api graphql '*", PullRequestPart::ReviewThreads),
+            ("'repo view '*", PullRequestPart::MergeMethods),
+        ] {
+            let pull = github(failing, REFUSED).await?;
+            assert_eq!(parts(&pull), [part], "{failing}");
+            assert_unknown(&pull);
+        }
+        // An answer that is not the list asked for is not "no threads".
+        let pull = github("'api graphql '*", "echo '{\"data\":{\"repository\":null}}'").await?;
+        assert_eq!(parts(&pull), [PullRequestPart::ReviewThreads]);
+        assert_unknown(&pull);
+        Ok(())
+    }
+
+    #[test]
+    fn a_reason_is_in_plain_words() {
+        let why = |part, text: &str| {
+            plain_reason(
+                ForgeKind::GitHub,
+                part,
+                &IssueError::Failed(text.to_owned()),
+            )
+        };
+        assert_eq!(
+            why(
+                PullRequestPart::Diff,
+                "HTTP 406: the diff exceeded the maximum number of lines (20000)"
+            ),
+            "This pull request changes too many lines for GitHub to send its diff"
+        );
+        assert_eq!(
+            why(PullRequestPart::Checks, "HTTP 502: Bad Gateway"),
+            "GitHub had a problem of its own and did not send the checks"
+        );
+        assert_eq!(
+            why(PullRequestPart::Checks, "HTTP 403: API rate limit exceeded"),
+            "GitHub is limiting requests right now, so the checks could not be read"
+        );
+        assert_eq!(
+            why(
+                PullRequestPart::Checks,
+                "Resource not accessible by personal access token"
+            ),
+            "The GitHub sign-in in use is not allowed to read the checks"
+        );
+        // A number in an address is not a status.
+        assert_eq!(
+            why(
+                PullRequestPart::Commits,
+                "gh pr failed: EOF (https://api/pulls/403)"
+            ),
+            "GitHub did not send the commits"
+        );
+    }
+
+    async fn gitlab(failing: &str, failure: &str) -> Result<PullRequestDetail, IssueError> {
+        let whole = fixture(GL).map_err(|err| IssueError::Failed(err.to_string()))?;
+        let answers = [
+            ("*/approvals", part(&whole, "approvals")),
+            ("*/discussions*", part(&whole, "discussions")),
+            ("*/commits*", part(&whole, "commits")),
+            ("*/pipelines/99/jobs*", part(&whole, "jobs")),
+            ("*/merge_requests/4817", part(&whole, "mr")),
+        ];
+        let io = |err: std::io::Error| IssueError::Failed(err.to_string());
+        let bin = Bin::new().map_err(io)?;
+        let mut tracker =
+            GlabTracker::new(bin.path().to_path_buf(), None).with_project("gitlab-org/cli");
+        tracker.glab = bin
+            .stub("glab", &cases("$4", &answers, failing, failure))
+            .map_err(io)?
+            .into_os_string();
+        tracker
+            .pull_request_detail(4817, &CancellationToken::new())
+            .await
+    }
+
+    #[tokio::test]
+    async fn gitlab_needs_only_the_merge_request_itself() -> TestResult {
+        use PullRequestPart::{Approvals, Checks, Comments, Commits, ReviewThreads};
+        for (failing, missing) in [
+            ("*/approvals", &[Approvals][..]),
+            ("*/discussions*", &[ReviewThreads, Comments]),
+            ("*/commits*", &[Commits]),
+            ("*/pipelines/99/jobs*", &[Checks]),
+        ] {
+            for failure in [REFUSED, "echo '{\"message\":\"500 error\"}'"] {
+                let pull = gitlab(failing, failure).await?;
+                assert_eq!(parts(&pull), missing, "{failing}");
+                assert_unknown(&pull);
+            }
+        }
+        assert!(gitlab("", "").await?.missing.is_empty());
+        assert!(gitlab("*/merge_requests/4817", REFUSED).await.is_err());
+        // Nobody is said to have approved.
+        let pull = gitlab("*/approvals", REFUSED).await?;
         assert!(
-            bin.calls("az")
+            pull.reviewers
                 .iter()
-                .any(|call| call.contains(&"iterationId=2".to_owned()))
+                .all(|r| r.state == PullRequestReviewState::Requested)
         );
         Ok(())
+    }
+
+    async fn forgejo(failing: &str, failure: &str) -> Result<PullRequestDetail, IssueError> {
+        let whole = fixture(TEA).map_err(|err| IssueError::Failed(err.to_string()))?;
+        let answers = [
+            (
+                "*/reviews/5/comments",
+                say(&whole["review_comments"]["5"].to_string()),
+            ),
+            (
+                "*/reviews/7/comments",
+                say(&whole["review_comments"]["7"].to_string()),
+            ),
+            ("*/reviews?*", part(&whole, "reviews")),
+            ("*/issues/*/comments", part(&whole, "conversation")),
+            ("*/commits/*/status", part(&whole, "status")),
+            ("*/commits?*", part(&whole, "commits")),
+            ("*/pulls/15737", part(&whole, "pull")),
+        ];
+        let script = format!(
+            "if [ \"$1\" = login ]; then echo '[{{\"name\":\"main\",\"url\":\"https://codeberg.org\"}}]'; exit 0; fi\n{}",
+            cases("$4", &answers, failing, failure)
+        );
+        let io = |err: std::io::Error| IssueError::Failed(err.to_string());
+        let bin = Bin::new().map_err(io)?;
+        let mut tracker = ForgejoTracker::for_remote(
+            bin.path().to_path_buf(),
+            "https://codeberg.org/forgejo/forgejo",
+        )
+        .ok_or_else(|| IssueError::Failed("a remote".to_owned()))?;
+        tracker.path = None;
+        tracker.tea = bin.stub("tea", &script).map_err(io)?.into_os_string();
+        tracker
+            .pull_request_detail(15737, &CancellationToken::new())
+            .await
+    }
+
+    #[tokio::test]
+    async fn forgejo_needs_only_the_pull_request_itself() -> TestResult {
+        use PullRequestPart::{Approvals, Checks, Comments, Commits, ReviewThreads};
+        for (failing, missing) in [
+            ("*/reviews?*", &[Approvals, ReviewThreads][..]),
+            ("*/reviews/7/comments", &[ReviewThreads]),
+            ("*/issues/*/comments", &[Comments]),
+            ("*/commits/*/status", &[Checks]),
+            ("*/commits?*", &[Commits]),
+        ] {
+            // `tea api` may print the server's error as its answer.
+            for failure in [REFUSED, "echo '{\"message\":\"error\"}'"] {
+                let pull = forgejo(failing, failure).await?;
+                assert_eq!(parts(&pull), missing, "{failing}");
+                assert_unknown(&pull);
+            }
+        }
+        for failure in [REFUSED, "echo '{\"message\":\"error\"}'"] {
+            assert!(forgejo("*/pulls/15737", failure).await.is_err());
+        }
+        // Gitea says `null` for no status at all: that is none, not unknown.
+        let pull = forgejo("*/commits/*/status", "echo null").await?;
+        assert_eq!((pull.checks, pull.missing), (Some(Vec::new()), Vec::new()));
+        Ok(())
+    }
+
+    async fn azure(failing: &str, failure: &str) -> Result<PullRequestDetail, IssueError> {
+        let whole = fixture(AZ).map_err(|err| IssueError::Failed(err.to_string()))?;
+        let answers = [
+            ("'repos pr show '*", part(&whole, "show")),
+            ("'repos pr policy '*", part(&whole, "policies")),
+            ("*' pullRequestThreads'", part(&whole, "threads")),
+            ("*' pullRequestCommits'", part(&whole, "commits")),
+        ];
+        let io = |err: std::io::Error| IssueError::Failed(err.to_string());
+        let bin = Bin::new().map_err(io)?;
+        let mut tracker = AzureTracker::for_remote(
+            bin.path().to_path_buf(),
+            "https://dev.azure.com/acme/proj/_git/app",
+        )
+        .ok_or_else(|| IssueError::Failed("a remote".to_owned()))?;
+        tracker.az = bin
+            .stub("az", &cases("$1 $2 $3 $6", &answers, failing, failure))
+            .map_err(io)?
+            .into_os_string();
+        tracker
+            .pull_request_detail(22, &CancellationToken::new())
+            .await
+    }
+
+    #[tokio::test]
+    async fn azure_needs_only_the_pull_request_itself() -> TestResult {
+        use PullRequestPart::{Checks, Comments, Commits, ReviewThreads};
+        for (failing, missing) in [
+            ("*' pullRequestThreads'", &[ReviewThreads, Comments][..]),
+            ("*' pullRequestCommits'", &[Commits]),
+            ("'repos pr policy '*", &[Checks]),
+        ] {
+            for failure in [REFUSED, "echo '{\"message\":\"error\"}'"] {
+                let pull = azure(failing, failure).await?;
+                assert_eq!(parts(&pull), missing, "{failing}");
+                assert_unknown(&pull);
+            }
+        }
+        assert!(azure("", "").await?.missing.is_empty());
+        assert!(azure("'repos pr show '*", REFUSED).await.is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_read_is_cancelled_and_not_missing() {
+        let mut missing = Missing::new(ForgeKind::GitHub, 1);
+        let read =
+            missing.or_default::<Value>(&[PullRequestPart::Diff], Err(IssueError::Cancelled));
+        assert!(matches!(read, Err(IssueError::Cancelled)));
+        assert!(missing.parts.is_empty());
     }
 
     #[test]

@@ -7,7 +7,8 @@
 //! machine it went through.
 
 use ot_client::domain::{
-    ForgeAccess, PullRequestCapabilities, PullRequestDetail, PullRequestWrite, RepositoryId,
+    ForgeAccess, PullRequestCapabilities, PullRequestDetail, PullRequestFilesPage, PullRequestPart,
+    PullRequestWrite, RepositoryId,
 };
 use ot_client::{Client, machines};
 
@@ -102,6 +103,52 @@ pub async fn read_through<C: AppClient>(
     Ok(None)
 }
 
+/// Read one page of the files of pull request `number` through `machine`.
+pub async fn files_through<C: AppClient>(
+    remote_url: &str,
+    number: u64,
+    cursor: Option<String>,
+    machine: &(String, C),
+) -> Fallible<PullRequestFilesPage> {
+    let (name, client) = machine;
+    let Some(id) = signed_in_repository(client, remote_url).await else {
+        return Err(no_longer_signed_in(name));
+    };
+    client
+        .pull_request_files(id, number, cursor)
+        .await
+        .map_err(|failure| through(name, failure))
+}
+
+/// The files of a pull request that was read whole, as the one page they make.
+///
+/// # Errors
+/// Why they could not be read, when the answer says so.
+pub fn files_of(whole: PullRequestDetail) -> Fallible<PullRequestFilesPage> {
+    if let Some(why) = whole.missing_reason(PullRequestPart::Files) {
+        return Err(ClientFailure::new(
+            crate::client::FailureKind::Invalid,
+            why.to_owned(),
+        ));
+    }
+    Ok(PullRequestFilesPage {
+        diff_missing: whole.diff_missing().map(str::to_owned),
+        files: whole.files,
+        next: None,
+        total: whole.changed_files,
+        head_sha: whole.head.and_then(|head| head.sha),
+        restarted: false,
+        incomplete: whole.files_left_out,
+    })
+}
+
+fn no_longer_signed_in(machine: &str) -> ClientFailure {
+    ClientFailure::new(
+        crate::client::FailureKind::Invalid,
+        format!("{machine} is no longer signed in to this repository's forge"),
+    )
+}
+
 /// Do a review action on pull request `number` through `machine`.
 pub async fn write_through<C: AppClient>(
     remote_url: &str,
@@ -111,10 +158,7 @@ pub async fn write_through<C: AppClient>(
 ) -> Fallible<()> {
     let (name, client) = machine;
     let Some(id) = signed_in_repository(client, remote_url).await else {
-        return Err(ClientFailure::new(
-            crate::client::FailureKind::Invalid,
-            format!("{name} is no longer signed in to this repository's forge"),
-        ));
+        return Err(no_longer_signed_in(name));
     };
     client
         .pull_request_write(id, number, write)

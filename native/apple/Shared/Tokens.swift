@@ -365,6 +365,7 @@ public enum Tokens {
     }
 
     public enum Opacity {
+        public static let backdrop: Double = 0.7
         public static let disabled: Double = 0.4
         public static let hover: Double = 0.16
         public static let outline: Double = 0.6

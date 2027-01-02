@@ -152,12 +152,7 @@ fn selected_access(view: &ComposerView) -> Option<ChatAccess> {
 }
 
 fn selected_targets(view: &ComposerView) -> Vec<String> {
-    view.target_groups
-        .iter()
-        .flat_map(|g| &g.choices)
-        .filter(|c| c.selected)
-        .map(|c| c.id.clone())
-        .collect()
+    view.picked_targets.iter().map(|c| c.id.clone()).collect()
 }
 
 fn tab_count(app: &App) -> usize {

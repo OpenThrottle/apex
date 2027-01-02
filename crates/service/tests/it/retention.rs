@@ -5,7 +5,7 @@ use std::time::{Duration, SystemTime};
 
 use jsonrpsee::RpcModule;
 use ot_api::domain::{Chat, CheckoutKind, NewCheckout, NewRepository, SettingKey, SettingsScope};
-use ot_api::{Base64Bytes, OtApiServer as _, RetentionPreview, StorageUsage};
+use ot_api::{Base64Bytes, OtApiServer as _, RetentionPreview, StorageSummary, StorageUsage};
 use ot_service::{Config, Service};
 use serde_json::{Value, json};
 
@@ -246,5 +246,38 @@ async fn logs_past_their_days_go_but_never_todays_nor_a_file_of_another_name() -
     f.keep(SettingKey::LogsRetentionDays, json!(1)).await?;
     assert!(old.exists());
     assert_eq!(f.preview("logs.retentionDays", json!(1)).await?.files, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_folder_walks_stop_at_their_time_limit_and_say_so() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    for cache in 0..20 {
+        let tree = dir.path().join(format!("worktree-cache/{cache}/tree"));
+        std::fs::create_dir_all(&tree)?;
+        std::fs::write(tree.join("file"), [0; 100])?;
+    }
+    let call = async |limit| {
+        let config = Config {
+            model_dir: dir.path().join("no-model"),
+            storage_walk_time: limit,
+            ..Config::default()
+        };
+        let service = Service::open(&dir.path().join("otd.db"), config).await?;
+        let module = service.into_rpc();
+        let summary: StorageSummary = module.call("storage.summary", params(json!({}))?).await?;
+        assert!(summary.usage.database_bytes > 0);
+        assert_eq!(
+            summary.usage.worktree_cache_bytes, 0,
+            "the summary walks nothing"
+        );
+        let usage: StorageUsage = module.call("storage.usage", params(json!({}))?).await?;
+        assert_eq!(usage.database_bytes, summary.usage.database_bytes);
+        anyhow::Ok((usage.worktree_cache_bytes, usage.worktree_cache_capped))
+    };
+    assert_eq!(call(Duration::from_secs(60)).await?, (2_000, false));
+    assert_eq!(call(Duration::ZERO).await?, (0, true));
+    // Well under the 60 s a client waits, and the 25 s `ot doctor` does.
+    assert!(Config::default().storage_walk_time <= Duration::from_secs(15));
     Ok(())
 }

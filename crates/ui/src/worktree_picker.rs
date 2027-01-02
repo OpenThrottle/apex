@@ -31,6 +31,7 @@ pub fn WorktreePicker(
     if !picker.visible {
         return rsx! {};
     }
+    let in_strip = summary.is_some();
     let shown = summary.unwrap_or_else(|| picker.summary.clone());
     let tip = if picker.can_edit {
         picker
@@ -66,6 +67,9 @@ pub fn WorktreePicker(
                 div { class: "menu-backdrop", onclick: move |_| open.set(false) }
                 div {
                     class: "popover target-picker",
+                    "data-place": "anchor",
+                    "data-prefer": in_strip.then_some("bottom"),
+                    onmounted: move |_| crate::popover_place::place_anchored(),
                     role: "dialog",
                     aria_label: "Worktree repositories",
                     onkeydown: move |event| {

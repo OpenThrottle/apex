@@ -13,6 +13,7 @@ mod prepare;
 pub(crate) use prepare::prepare_worktree;
 mod project_context;
 mod retention;
+mod storage;
 mod thread_settings;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -1078,6 +1079,37 @@ pub(crate) async fn perform<C: AppClient>(
                     ));
                     send_ci(client, out, repository_id, number).await;
                 }
+            })
+            .await
+        })
+        .await,
+        Effect::LoadPullRequestFiles {
+            repository_id,
+            number,
+            cursor,
+            via,
+            ask,
+        } => Box::pin(async {
+            Box::pin(async {
+                let outcome = match via {
+                    Some(machine) => {
+                        Box::pin(client.linked_pull_request_files(
+                            machine,
+                            repository_id,
+                            number,
+                            cursor,
+                        ))
+                        .await
+                    }
+                    None => client.pull_request_files(repository_id, number, cursor).await,
+                }
+                .map(Box::new);
+                if let Err(failure) = &outcome {
+                    out.failed(failure);
+                }
+                out.send(Event::PullRequest(
+                    pull_request_detail::Event::FilesLoaded { ask, outcome },
+                ));
             })
             .await
         })
@@ -2590,27 +2622,13 @@ pub(crate) async fn perform<C: AppClient>(
             out.send(Event::Settings(settings::Event::LocalModels(event)));
         })
         .await,
-        Effect::LoadStorage => Box::pin(async {
-            let event = match client.storage_usage().await {
-                Ok(usage) => crate::storage::Event::Loaded(usage),
-                Err(failure) => crate::storage::Event::LoadFailed(failure),
-            };
-            out.send(Event::Settings(settings::Event::Storage(event)));
-        })
-        .await,
+        Effect::LoadStorage => Box::pin(storage::load(client, out)).await,
         Effect::StopHostRun { pid, name } => Box::pin(async move {
             let result = client.stop_host_run(pid).await;
             out.send(Event::HostRunStopped { name, result });
         })
         .await,
-        Effect::ReclaimStorage => Box::pin(async {
-            let event = match client.storage_reclaim().await {
-                Ok(done) => crate::storage::Event::Reclaimed(done),
-                Err(failure) => crate::storage::Event::ReclaimFailed(failure),
-            };
-            out.send(Event::Settings(settings::Event::Storage(event)));
-        })
-        .await,
+        Effect::ReclaimStorage => Box::pin(storage::reclaim(client, out)).await,
         Effect::PreviewRetention { kind, days } => {
             retention::preview(client, kind, days, out).await;
         }

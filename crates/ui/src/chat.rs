@@ -34,7 +34,7 @@ use crate::front::InFront;
 use crate::goal::GoalStrip;
 use crate::markdown::Markdown;
 use crate::open_in_tab::tab_attr;
-use crate::request_card::{DockedAsks, PermissionCard};
+use crate::request_card::{PendingAsks, PermissionCard, ShowRequest};
 use crate::rewind::{EditUndo, MessageFooter, RewindDialog, RewindMarker};
 use crate::sandbox::{FrameMessage, SandboxFrame};
 use crate::terminal::ICON_TERMINAL;
@@ -287,9 +287,6 @@ pub(crate) fn ThreadFoot(
         // The thread's one status, always drawn: its height never changes.
         LiveStatus { text: view.status_strip.announcement.clone() }
         StatusStrip { strip: view.status_strip.clone() }
-        if let Some(turn) = view.turns.last().filter(|t| t.is_running) {
-            DockedAsks { turn_id: turn.id.clone(), items: turn.items.clone() }
-        }
         WorktreePrompts { prompts: view.worktree_prompts.clone() }
         if let Some(bar) = &view.snoozed {
             SnoozedBar { chat_id: view.chat_id.clone(), bar: bar.clone() }
@@ -532,6 +529,17 @@ pub(crate) fn Thread(view: ChatView) -> Element {
         })));
     }));
     let find_chat = view.chat_id.clone().unwrap_or_default();
+    // Another thread in the same place starts at its newest line, where a request that waits is, not as
+    // far up as the last one was left.
+    use_effect(use_reactive!(|find_chat| {
+        let chat = serde_json::to_string(&find_chat).unwrap_or_default();
+        document::eval(&format!(
+            "for (const scope of document.querySelectorAll('[data-thread-find]')) {{
+               const thread = scope.dataset.threadFind === {chat} && scope.querySelector('.thread');
+               if (thread && thread.otChat !== {chat}) {{ thread.otChat = {chat}; thread.scrollTop = 0; }}
+             }}"
+        ));
+    }));
     rsx! {
         // The scope of the find bar (⌘F) and its marks; it takes no box of its own.
         div { class: "thread-find-scope", "data-thread-find": "{find_chat}",
@@ -585,6 +593,10 @@ pub(crate) fn Thread(view: ChatView) -> Element {
                 }
                 if let Some(undo) = &view.edit_undo {
                     EditUndo { undo: undo.clone() }
+                }
+                // Last, so what waits for the user is at the bottom, where the thread rests.
+                if let Some(turn) = view.turns.last().filter(|t| t.is_running) {
+                    PendingAsks { turn_id: turn.id.clone(), items: turn.items.clone() }
                 }
             }
         }
@@ -1135,10 +1147,19 @@ fn Item(turn_id: String, item: TurnItemView, fullscreen_call: Option<String>) ->
         TurnItemView::Activity { group } => rsx! {
             ActivityGroup { key: "{group.id}", group }
         },
-        TurnItemView::PermissionDenied { tool, message } => rsx! {
+        TurnItemView::PermissionDenied {
+            tool,
+            tool_label,
+            message,
+        } => rsx! {
             div { class: "denied", role: "note",
                 Icon { d: ICON_WARN }
-                span { "{tool}: {message}" }
+                span { class: "denied-text",
+                    "{tool_label}: {message}"
+                    if tool != tool_label {
+                        RawToolName { name: tool }
+                    }
+                }
             }
         },
         TurnItemView::Warning { message } => rsx! {
@@ -1221,7 +1242,7 @@ fn Item(turn_id: String, item: TurnItemView, fullscreen_call: Option<String>) ->
                 }
             },
         },
-        // A pending prompt docks above the composer (`DockedAsks`), never in the transcript.
+        // A pending prompt is a card after the newest turn (`PendingAsks`), not a line among its items.
         TurnItemView::PermissionPrompt { .. }
         | TurnItemView::QuestionPrompt { .. }
         | TurnItemView::SecretPrompt { .. } => rsx! {},
@@ -1278,6 +1299,7 @@ fn Item(turn_id: String, item: TurnItemView, fullscreen_call: Option<String>) ->
             child_turn_id,
             request_id,
             label,
+            tool_name,
             summary,
             is_question,
             outcome,
@@ -1297,6 +1319,7 @@ fn Item(turn_id: String, item: TurnItemView, fullscreen_call: Option<String>) ->
                     child_turn_id,
                     request_id,
                     label,
+                    tool_name,
                     summary,
                     is_question,
                     in_flight,
@@ -1378,6 +1401,7 @@ fn Item(turn_id: String, item: TurnItemView, fullscreen_call: Option<String>) ->
         TurnItemView::PermissionResolved {
             id,
             tool,
+            tool_label,
             summary,
             outcome,
             message,
@@ -1389,7 +1413,10 @@ fn Item(turn_id: String, item: TurnItemView, fullscreen_call: Option<String>) ->
             rsx! {
                 ResolvedCard { key: "{id}", id, icon, line, open, automation,
                     div { class: "resolved-reply",
-                        div { class: "question-text", "{verb} {tool}" }
+                        div { class: "question-text", "{verb} {tool_label}" }
+                        if tool != tool_label {
+                            RawToolName { name: tool }
+                        }
                         pre { class: "code", "{summary}" }
                         if let Some(message) = &message {
                             div { "{message}" }
@@ -1538,7 +1565,17 @@ fn ActivityStep(group_id: String, step: ActivityStepView) -> Element {
                     step_id: step_id.clone(),
                 }),
                 span { class: "act-kind", "{step.kind_label}" }
-                span { class: if thought { "act-target act-thought" } else { "act-target mono" }, "{step.target}" }
+                span { class: "act-what",
+                    if let Some(name) = &step.tool_name {
+                        span { class: "act-tool",
+                            span { class: "act-tool-name", "{name}" }
+                            if let Some(server) = &step.tool_server {
+                                span { class: "act-tool-server", "{server}" }
+                            }
+                        }
+                    }
+                    span { class: if thought { "act-target act-thought" } else { "act-target mono" }, "{step.target}" }
+                }
                 if let Some(note) = &step.result_note {
                     span { class: "act-note {tone_class(step.tone)}", "{note}" }
                 }
@@ -1564,6 +1601,9 @@ fn ActivityStep(group_id: String, step: ActivityStepView) -> Element {
                             pre { class: "code act-output", "{text}" }
                         },
                         ActivityDetailView::Tool { call } => rsx! {
+                            if step.tool_name.is_some() {
+                                RawToolName { name: call.name.clone() }
+                            }
                             // A command's input is the target the row already shows; an edit's
                             // input is the diff excerpt.
                             if call.output.is_none() || matches!(step.kind, ActivityKind::Edit | ActivityKind::Other) {
@@ -1614,6 +1654,15 @@ fn ActivityStep(group_id: String, step: ActivityStepView) -> Element {
                 }
             }
         }
+    }
+}
+
+/// The exact name an agent calls a tool by, where the line above says it in words: selectable, and
+/// wrapped rather than cut.
+#[component]
+pub(crate) fn RawToolName(name: String) -> Element {
+    rsx! {
+        code { class: "tool-raw", "{name}" }
     }
 }
 
@@ -1691,6 +1740,7 @@ fn ChildAskCard(
     child_turn_id: String,
     request_id: String,
     label: String,
+    tool_name: String,
     summary: String,
     is_question: bool,
     in_flight: bool,
@@ -1710,7 +1760,10 @@ fn ChildAskCard(
         div { class: "perm-card", role: "group", aria_label: "{label}",
             div { class: "perm-title",
                 Icon { d: ICON_WARN }
-                span { "{label}" }
+                span { class: "perm-heading", "{label}" }
+            }
+            if !tool_name.is_empty() {
+                RawToolName { name: tool_name }
             }
             if !summary.is_empty() {
                 pre { class: if is_question { "perm-summary" } else { "perm-summary mono" }, "{summary}" }
@@ -1775,7 +1828,8 @@ pub(crate) fn LiveStatus(text: String) -> Element {
 }
 
 /// The thread's one live status (board 2), above the composer: a dot, the state, what the agent
-/// is doing now, the elapsed time, and Stop with its Esc hint. It keeps one height in every state,
+/// is doing now, the elapsed time, the way back to a request that is scrolled out of view
+/// ([`ShowRequest`]), and Stop with its Esc hint. It keeps one height in every state,
 /// idle too, so nothing below it moves. It is not itself live: [`LiveStatus`] speaks.
 #[component]
 pub(crate) fn StatusStrip(strip: StatusStripView) -> Element {
@@ -1800,9 +1854,10 @@ pub(crate) fn StatusStrip(strip: StatusStripView) -> Element {
                 span { class: "status-strip-time", title: "Time this turn has run", "{elapsed}" }
             }
             if strip.stop_visible {
+                ShowRequest {}
                 button {
                     r#type: "button",
-                    class: "status-strip-stop",
+                    class: "status-strip-btn status-strip-stop",
                     disabled: !strip.can_stop,
                     "data-tip": "{strip.stop_title}",
                     aria_keyshortcuts: "Escape",

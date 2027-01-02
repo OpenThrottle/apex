@@ -16,6 +16,7 @@ use ot_app_core::{
 };
 
 use crate::common::{Banner, Icon, now_ms, relative_time, send};
+use crate::list_anchor::use_anchored_files;
 use crate::popover_list::UnderlineTabs;
 
 const ICON_TICK: &str = "M5 12l5 5 9-10";
@@ -856,7 +857,16 @@ pub(crate) fn PullRequestReview(
     review: ChangesReviewView,
     on: Callback<ChangesInput>,
     drafts: DraftActions,
+    /// Drawn where the diff goes, when it could not be read or is not loaded yet.
+    instead: Option<Element>,
+    /// What is said over the files of what happened while they were read.
+    notice: Option<String>,
+    /// The row under the last file, while more of them can be loaded.
+    more: Option<Element>,
+    /// Drawn for a file the forge gives no diff of.
+    note: Option<Element>,
 ) -> Element {
+    use_anchored_files();
     rsx! {
         div {
             class: "review-panes",
@@ -875,13 +885,23 @@ pub(crate) fn PullRequestReview(
                         }
                     }
                 }
+                div { role: "status",
+                    if let Some(notice) = &notice {
+                        p { class: "caption review-files-notice", "{notice}" }
+                    }
+                }
                 div { class: "review-files-list",
                     for repository in review.repositories.iter().cloned() {
                         Repository { key: "{repository.key}", group: None, repository, on }
                     }
+                    {more}
                 }
             }
-            Diff { review: review.clone(), groups: 1, on, drafts }
+            if let Some(instead) = instead {
+                {instead}
+            } else {
+                Diff { review: review.clone(), groups: 1, on, drafts, note }
+            }
         }
     }
 }
@@ -1132,6 +1152,8 @@ fn Diff(
     groups: usize,
     on: Callback<ChangesInput>,
     drafts: Option<DraftActions>,
+    /// Why there is no diff to draw, in place of the plain words for it.
+    note: Option<Element>,
 ) -> Element {
     // The chat's review has the marks and the window's keys; a task's and a pull request's have
     // the drafts.
@@ -1287,7 +1309,9 @@ fn Diff(
                         class: "diff review-diff-body",
                         tabindex: "0",
                         aria_label: "Diff of {file.path}",
-                        if file.hunks.is_empty() {
+                        if let (true, Some(note)) = (file.hunks.is_empty(), note.clone()) {
+                            {note}
+                        } else if file.hunks.is_empty() {
                             div { class: "caption review-diff-note",
                                 if file.binary {
                                     "Binary file: no text diff."

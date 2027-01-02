@@ -1,16 +1,16 @@
-//! The run: a facts strip, the shared task rail and the output grouped by task. The title-bar
-//! toolbar (breadcrumb, Copy output, Open worktree, Resume or Cancel) comes from app-core's
-//! `AppView::toolbar`, so this screen draws only its body.
+//! The run: the shared task rail and the output grouped by task. The title-bar toolbar (breadcrumb,
+//! the status button with the run's facts behind it, Copy output, Open worktree, Resume or Cancel)
+//! comes from app-core's `AppView::toolbar`, so this screen draws only its body. Being offline is
+//! said by the shell's connection banner, which is over every page.
 
 use dioxus::prelude::*;
 use ot_app_core::agent_preview::AgentTabsSlot;
 use ot_app_core::{
-    BlockNoticeView, FactView, Intent, OutputBlockView, OutputLineView, RacesView, RecoverView,
-    RunView, Tone,
+    BlockNoticeView, Intent, OutputBlockView, OutputLineView, RacesView, RecoverView, RunView,
 };
 
 use crate::agent_preview::{AgentTabsWatch, DockedPreview};
-use crate::common::{Dot, Modal, Pill, Wide, send};
+use crate::common::{Dot, Modal, Wide, send};
 use crate::open_in_tab::tab_attr;
 use crate::shell::ScreenBanner;
 use crate::task_rail::TaskRail;
@@ -22,22 +22,9 @@ const BOTTOM_SLACK: f64 = 24.0;
 pub fn RunScreen(view: RunView) -> Element {
     let wide: Wide = use_context();
     let wide = wide.0();
-    let (live_label, live_tone) = if view.is_live {
-        ("Live", Tone::Success)
-    } else {
-        ("Offline", Tone::Warning)
-    };
     rsx! {
         div { class: "screen run", "data-text-menu": "true",
-            div { class: "run-status",
-                Pill { label: view.run_status_label.clone(), tone: view.run_tone }
-                Pill { label: live_label, tone: live_tone }
-                if view.loading {
-                    span { class: "run-status-note", "Loading…" }
-                }
-            }
             ScreenBanner { banner: view.banner.clone(), tone: view.banner_tone }
-            Facts { facts: view.facts.clone() }
             // A running run's agent tabs (plan 01a27bad), docked here: never floating.
             if let Some(run_id) = view.run_id.clone().filter(|_| view.is_running) {
                 AgentTabsWatch {
@@ -168,40 +155,6 @@ fn RecoverDialog(recover: RecoverView) -> Element {
     }
 }
 
-/// The strip of facts under the toolbar.
-#[component]
-fn Facts(facts: Vec<FactView>) -> Element {
-    rsx! {
-        dl { class: "run-facts",
-            for fact in facts.iter() {
-                div { key: "{fact.label}", class: "run-fact",
-                    dt { class: "run-fact-label", "{fact.label}" }
-                    dd {
-                        class: if fact.tone != Tone::Neutral { "run-fact-value {crate::common::tone(fact.tone)} toned" } else if fact.muted { "run-fact-value muted" } else if fact.mono { "run-fact-value mono" } else { "run-fact-value" },
-                        if let Some(url) = &fact.url {
-                            {
-                                let url = url.clone();
-                                rsx! {
-                                    button {
-                                        class: "link run-fact-link",
-                                        onclick: move |_| send(Intent::OpenUrl { url: url.clone() }),
-                                        "{fact.value}"
-                                    }
-                                }
-                            }
-                        } else {
-                            "{fact.value}"
-                        }
-                    }
-                    if let Some(detail) = &fact.detail {
-                        dd { class: "run-fact-detail", "{detail}" }
-                    }
-                }
-            }
-        }
-    }
-}
-
 /// The output pane: its controls, then a block per task.
 #[component]
 fn Output(view: RunView, wide: bool) -> Element {
@@ -234,8 +187,10 @@ fn Output(view: RunView, wide: bool) -> Element {
                     button {
                         class: if view.task_only { "seg" } else { "seg selected" },
                         aria_pressed: "{!view.task_only}",
+                        aria_label: "All tasks",
                         onclick: move |_| send(Intent::SetRunTaskOnly { task_only: false }),
-                        "All tasks"
+                        "All"
+                        span { class: "run-scope-more", " tasks" }
                     }
                     button {
                         class: if view.task_only { "seg selected" } else { "seg" },
@@ -243,7 +198,7 @@ fn Output(view: RunView, wide: bool) -> Element {
                         disabled: !view.can_scope_task,
                         "data-tip": if view.can_scope_task { "" } else { "Select a task in the list" },
                         onclick: move |_| send(Intent::SetRunTaskOnly { task_only: true }),
-                        "{view.task_scope_label}"
+                        span { class: "run-scope-label", "{view.task_scope_label}" }
                     }
                 }
                 label { class: "run-find",

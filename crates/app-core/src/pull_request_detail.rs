@@ -1,20 +1,24 @@
 //! One pull request's page (plan 01a2a1b0): Overview, Conversation, Checks, Commits and Files.
 //!
 //! The page asks `pullRequests.get` (and `pullRequests.capabilities`, for what the forge lets it
-//! write) once when it opens and again after a write or a refresh. Every tab is drawn from that one
-//! [`PullRequestDetail`]. Files does not draw a diff of its own: the forge's patches are read into
+//! write) once when it opens and again after a write or a refresh. Every tab but Files is drawn
+//! from that one [`PullRequestDetail`]. The files come by the page from `pullRequests.files`,
+//! asked for at the same time ([`crate::pull_request_files`]). Files does not draw a diff of its own: the forge's patches are read into
 //! the same `FileDiff` and `ChangesReviewView` the thread's Changes view and a task's review use,
 //! so the file list, the diff, and the unified, split, whitespace and colourblind options are
 //! those views' own.
+
+use std::collections::{HashMap, HashSet};
 
 use ot_client::domain::propose_merge_message;
 use ot_client::domain::{
     Capability, CiJob, CiJobLog, CiJobStatus, CiPipeline, DraftReviewComment, DraftReviewCommentId,
     MergeMethod, MergeRequest, NewDraftReviewComment, PullRequestCapabilities,
     PullRequestCheckState, PullRequestComment, PullRequestDetail, PullRequestFile,
-    PullRequestMergeability, PullRequestReviewState, PullRequestReviewThread, PullRequestStack,
-    PullRequestWrite, RepositoryId, RepositoryPullRequestState, ReviewGuide, ReviewLineSide,
-    ReviewSubmission, ReviewVerdict, StackActionResult, StackLayerStatus, UnixMillis, ViewedFile,
+    PullRequestFilesPage, PullRequestMergeability, PullRequestPart, PullRequestReviewState,
+    PullRequestReviewThread, PullRequestStack, PullRequestWrite, RepositoryId,
+    RepositoryPullRequestState, ReviewGuide, ReviewLineSide, ReviewSubmission, ReviewVerdict,
+    StackActionResult, StackLayerStatus, UnixMillis, ViewedFile,
 };
 use ot_client::{DiffHunk, DiffLine, DiffLineKind, FileChangeKind, FileDiff};
 
@@ -22,12 +26,15 @@ use crate::app::Intent;
 use crate::chat_changes::{
     ChangedFileView, ChangesInput, ChangesReviewView, DiffLineKindView, DiffLineView,
     HunkGuideView, LineCommentView, ReviewCommentView, ReviewProgressView, ReviewRepositoryView,
-    ReviewSelectedView, changed_file_view, file_kind_label, hunk_views, review_dirs, review_paths,
+    ReviewSelectedView, changed_file_view, file_kind_label, hunk_views, review_dirs, review_order,
 };
 use crate::client::{ClientFailure, StackActionKind};
 use crate::common::{Tone, count_of};
 use crate::diff_options::DiffOptions;
 use crate::effect::Effect;
+use crate::pull_request_files::{
+    Answered, LoadedFile, LoadedFiles, PullRequestFileNoteView, PullRequestMoreFilesView,
+};
 use crate::pull_request_offline::{self, QueuedWrite, SavedPullRequest, SkipReason};
 use crate::route_toolbar::UnderlineTabView;
 use crate::stepper::StepDirection;
@@ -72,6 +79,8 @@ impl PullRequestTab {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PullRequestInput {
     Refresh,
+    /// The next page of files, or the one that failed again.
+    LoadMoreFiles,
     SelectTab {
         tab: PullRequestTab,
     },
@@ -220,6 +229,11 @@ pub enum Event {
     LoadFailed {
         generation: u64,
         failure: ClientFailure,
+    },
+    /// One page of files was read, or could not be.
+    FilesLoaded {
+        ask: u64,
+        outcome: Result<Box<PullRequestFilesPage>, ClientFailure>,
     },
     /// This machine holds no sign-in for the forge, so the page was read through the linked
     /// machine `machine` that does (plan 01a2a1b0): reviews go through it too.
@@ -428,6 +442,7 @@ pub struct PullRequestCommitView {
 pub struct PullRequestMergeChoiceView {
     /// `merge`, `squash` or `rebase`.
     pub id: String,
+    /// "Squash": short, as the button under the picker has the full name.
     pub label: String,
     pub selected: bool,
 }
@@ -437,6 +452,9 @@ pub struct PullRequestMergeChoiceView {
 pub struct PullRequestMergeView {
     /// Only the methods the repository allows.
     pub choices: Vec<PullRequestMergeChoiceView>,
+    /// What could not be read and a merge should not be made without ("The checks could not be
+    /// read"); Merge itself stays the user's to press.
+    pub caution: Option<String>,
     /// Why a method is missing, when the repository turned it off.
     pub methods_note: Option<String>,
     /// The commit title and body to send; a rebase makes no commit, so it shows neither.
@@ -499,6 +517,8 @@ pub struct PullRequestOverviewView {
     pub description: Option<ot_markdown::Document>,
     pub facts: Vec<PullRequestFactView>,
     pub reviewers: Vec<PullRequestReviewerView>,
+    /// Why what the reviewers said is unknown, when it could not be read.
+    pub reviewers_note: Option<String>,
     pub labels: Vec<String>,
     pub merge: Option<PullRequestMergeView>,
     pub stack: Option<PullRequestStackView>,
@@ -508,8 +528,10 @@ pub struct PullRequestOverviewView {
 #[derive(Clone, Debug, PartialEq)]
 pub struct PullRequestConversationView {
     pub comments: Vec<PullRequestCommentView>,
+    /// Why the comments are unknown, when they could not be read.
+    pub comments_note: Option<String>,
     pub threads: Vec<PullRequestThreadItemView>,
-    /// Why there are no review threads to show, when the forge cannot give them.
+    /// Why there are no review threads to show, when the forge cannot give them or did not.
     pub threads_note: Option<String>,
     pub new_comment: PullRequestNewCommentView,
 }
@@ -581,7 +603,7 @@ pub struct PullRequestChecksView {
     pub approve_runs: Option<PullRequestActionView>,
     pub summary: String,
     pub checks: Vec<PullRequestCheckView>,
-    /// Why there are no checks to show, when the forge cannot give them.
+    /// Why there are no checks to show, when the forge cannot give them or did not.
     pub note: Option<String>,
 }
 
@@ -625,25 +647,62 @@ pub struct PullRequestGuideView {
     pub header_label: String,
 }
 
+/// The diff could not be read: why, over the files that are known, with "Try again".
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PullRequestDiffMissingView {
+    pub reason: String,
+    /// It is being asked for again.
+    pub retrying: bool,
+    /// Asking again is possible (the daemon is there).
+    pub can_retry: bool,
+}
+
 /// The Files tab: the same review the Changes view draws.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PullRequestFilesView {
+    /// The first files are on their way, and nothing is known of them yet.
+    pub loading: bool,
+    pub diff_missing: Option<PullRequestDiffMissingView>,
     pub review: Option<ChangesReviewView>,
     pub message: Option<String>,
+    /// The row under the last file, while not all of them are loaded.
+    pub more: Option<PullRequestMoreFilesView>,
+    /// What happened to the files while they were read ("New commits were pushed, …").
+    pub notice: Option<String>,
+    /// Why the selected file has no diff to show.
+    pub file_note: Option<PullRequestFileNoteView>,
+    /// The guide's stop is in a file that is not loaded yet: said where its diff goes.
+    pub waiting: Option<String>,
     /// The pending review; none while there are no drafts.
     pub bar: Option<PullRequestReviewBarView>,
     pub guide: PullRequestGuideView,
 }
 
+/// What the page has to show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PullRequestPhase {
+    /// Nothing is known yet and it is on its way: placeholders, and no claim about what it has.
+    Loading,
+    /// The pull request is known, as just read or as kept on the device.
+    Loaded,
+    /// Nothing is known and nothing is on its way: `error` says why.
+    Failed,
+}
+
 /// The page as drawn.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PullRequestDetailView {
+    /// The tabs' contents mean something only when this is `Loaded`.
+    pub phase: PullRequestPhase,
     /// The automation runs about it, newest first; `None` when there is none.
     pub automation_runs: Option<crate::automation_runs::AutomationRunsAboutView>,
+    /// It is being read, for the first time or again.
     pub loading: bool,
+    /// Always there when the phase is `Failed`.
     pub error: Option<String>,
     /// `#15`.
     pub number_label: String,
+    /// Empty until the pull request is known.
     pub title: String,
     pub state_label: String,
     pub state_tone: Tone,
@@ -666,6 +725,8 @@ pub struct PullRequestDetailView {
     pub conversation: PullRequestConversationView,
     pub checks: PullRequestChecksView,
     pub commits: Vec<PullRequestCommitView>,
+    /// Why the commits are unknown, when they could not be read.
+    pub commits_note: Option<String>,
     pub files: PullRequestFilesView,
     pub busy: bool,
     /// The daemon is away: this is the copy kept on the device.
@@ -741,6 +802,10 @@ struct CiLogState {
 /// How often a running job's log is read again.
 const CI_LOG_POLL_MS: u64 = 3000;
 
+/// How often the details or the files are read again on their own because they turned out to be
+/// of two different commits.
+const SETTLES_MAX: u8 = 3;
+
 /// The page's state.
 #[derive(Clone, Debug, Default)]
 pub struct PullRequestPage {
@@ -748,7 +813,10 @@ pub struct PullRequestPage {
     generation: u64,
     loading: bool,
     error: Option<String>,
+    /// Without its files, which are in `files`.
     detail: Option<PullRequestDetail>,
+    files: LoadedFiles,
+    settles: u8,
     capabilities: Option<PullRequestCapabilities>,
     tab: PullRequestTab,
     /// The file the Files tab shows.
@@ -835,6 +903,15 @@ const fn method_name(method: MergeMethod) -> &'static str {
         MergeMethod::Merge => "Merge commit",
         MergeMethod::Squash => "Squash and merge",
         MergeMethod::Rebase => "Rebase and merge",
+    }
+}
+
+/// The method's name in the picker, which has the full one on the button under it.
+const fn method_short_name(method: MergeMethod) -> &'static str {
+    match method {
+        MergeMethod::Merge => "Merge",
+        MergeMethod::Squash => "Squash",
+        MergeMethod::Rebase => "Rebase",
     }
 }
 
@@ -954,16 +1031,24 @@ impl PullRequestPage {
             })
         });
         Some(PullRequestMergeView {
+            caution: merge_caution(detail),
             choices: methods
                 .iter()
                 .map(|m| PullRequestMergeChoiceView {
                     id: method_id(*m).to_owned(),
-                    label: method_name(*m).to_owned(),
+                    label: method_short_name(*m).to_owned(),
                     selected: Some(*m) == chosen,
                 })
                 .collect(),
-            methods_note: (!missing.is_empty() && !methods.is_empty())
-                .then(|| format!("Not offered here: {}.", missing.join(", "))),
+            methods_note: if detail
+                .missing_reason(PullRequestPart::MergeMethods)
+                .is_some()
+            {
+                Some("Which methods this repository allows could not be read.".to_owned())
+            } else {
+                (!missing.is_empty() && !methods.is_empty())
+                    .then(|| format!("Not offered here: {}.", missing.join(", ")))
+            },
             show_message: chosen.is_some_and(|m| m != MergeMethod::Rebase),
             title,
             body,
@@ -994,6 +1079,48 @@ impl PullRequestPage {
         self.keep_credits = keep;
     }
 
+    /// A page for a pull request this one is not on, as in the other pane of a split: the copy
+    /// kept on the device, or one still to be read.
+    pub(crate) fn elsewhere(&self, repository_id: RepositoryId, number: u64) -> Self {
+        let mut page = Self {
+            target: Some((repository_id, number)),
+            offline: self.offline,
+            saved: self
+                .saved
+                .iter()
+                .filter(|s| s.repository_id == repository_id && s.number == number)
+                .cloned()
+                .collect(),
+            ..Self::default()
+        };
+        page.show_saved();
+        page.loading = page.detail.is_none() && !page.offline;
+        if !page.offline && !page.files.known() {
+            let _ = page.files.ask_first(None);
+        }
+        page.explain_missing_copy();
+        page
+    }
+
+    const fn phase(&self) -> PullRequestPhase {
+        if self.detail.is_some() {
+            PullRequestPhase::Loaded
+        } else if self.loading {
+            PullRequestPhase::Loading
+        } else {
+            PullRequestPhase::Failed
+        }
+    }
+
+    /// Offline with no copy on the device: say so.
+    fn explain_missing_copy(&mut self) {
+        if self.offline && self.target.is_some() && self.detail.is_none() {
+            self.error = Some(
+                "Not saved on this device: open this pull request once while online".to_owned(),
+            );
+        }
+    }
+
     /// The pull request the page is on.
     #[must_use]
     pub const fn target(&self) -> Option<(RepositoryId, u64)> {
@@ -1007,14 +1134,173 @@ impl PullRequestPage {
         if self.offline {
             return Vec::new();
         }
+        self.error = None;
+        self.settles = 0;
+        vec![
+            self.ask_detail(repository_id, number),
+            self.ask_files(repository_id, number),
+        ]
+    }
+
+    fn ask_detail(&mut self, repository_id: RepositoryId, number: u64) -> Effect {
         self.generation += 1;
         self.loading = true;
-        self.error = None;
-        vec![Effect::LoadPullRequestDetail {
+        Effect::LoadPullRequestDetail {
             repository_id,
             number,
             generation: self.generation,
+        }
+    }
+
+    /// Ask for the first page of files, the way the page itself is read.
+    fn ask_files(&mut self, repository_id: RepositoryId, number: u64) -> Effect {
+        let via = self.via.clone();
+        Effect::LoadPullRequestFiles {
+            repository_id,
+            number,
+            cursor: None,
+            ask: self.files.ask_first(via.clone()),
+            via,
+        }
+    }
+
+    /// Ask for the next page of files, unless there is none or one is on its way.
+    fn load_more_files(&mut self) -> Vec<Effect> {
+        let Some((repository_id, number)) = self.target.filter(|_| !self.offline) else {
+            return Vec::new();
+        };
+        let Some((ask, cursor)) = self.files.ask_more() else {
+            return Vec::new();
+        };
+        vec![Effect::LoadPullRequestFiles {
+            repository_id,
+            number,
+            cursor: Some(cursor),
+            via: self.files.via().map(str::to_owned),
+            ask,
         }]
+    }
+
+    /// Take the details that were read, and what the files that were asked for need then.
+    fn take_detail(
+        &mut self,
+        mut detail: PullRequestDetail,
+        via: Option<String>,
+        capabilities: Option<PullRequestCapabilities>,
+    ) -> Vec<Effect> {
+        let came_with_files = self.take_files_of(&mut detail);
+        self.detail = Some(detail);
+        self.capabilities = capabilities;
+        self.via = via;
+        self.signed_out = None;
+        self.loading = false;
+        self.error = None;
+        self.fetched_at = Some(UnixMillis::now());
+        self.remember();
+        let Some((repository_id, number)) = self.target.filter(|_| !came_with_files) else {
+            return Vec::new();
+        };
+        // Asked on this machine before the page turned out to go through another, or the reverse.
+        if self.files.via() != self.via.as_deref() {
+            return vec![self.ask_files(repository_id, number)];
+        }
+        if self.files_are_of_another_commit()
+            && !self.files.loading_first()
+            && self.settles < SETTLES_MAX
+        {
+            self.settles += 1;
+            return vec![self.ask_files(repository_id, number)];
+        }
+        Vec::new()
+    }
+
+    /// Move the files out of `detail` when it has them, or says why it has not: an older otd, and
+    /// the copy on the device.
+    fn take_files_of(&mut self, detail: &mut PullRequestDetail) -> bool {
+        let failed = detail
+            .missing_reason(PullRequestPart::Files)
+            .map(str::to_owned);
+        let diff_missing = detail
+            .missing_reason(PullRequestPart::Diff)
+            .map(str::to_owned);
+        if detail.files.is_empty() && failed.is_none() && diff_missing.is_none() {
+            return false;
+        }
+        let page = PullRequestFilesPage {
+            files: std::mem::take(&mut detail.files),
+            total: detail.changed_files,
+            head_sha: detail.head.as_ref().and_then(|head| head.sha.clone()),
+            diff_missing,
+            incomplete: detail.files_left_out.take(),
+            ..PullRequestFilesPage::default()
+        };
+        self.files.install(page, failed);
+        true
+    }
+
+    fn files_are_of_another_commit(&self) -> bool {
+        self.files.known()
+            && self
+                .files
+                .head_sha()
+                .zip(self.head_sha())
+                .is_some_and(|(files, page)| files != page)
+    }
+
+    fn take_files(
+        &mut self,
+        ask: u64,
+        outcome: Result<Box<PullRequestFilesPage>, ClientFailure>,
+    ) -> Vec<Effect> {
+        // The file on show stays, though files that come before it in the list are added.
+        let showing = self.shown_path(&self.order());
+        let outcome = outcome.map(|page| *page).map_err(|failure| failure.message);
+        match self.files.answered(ask, outcome) {
+            Answered::Stale => return Vec::new(),
+            Answered::Failed(why) => {
+                if self.files_are_of_another_commit() {
+                    self.files.give_up(why);
+                } else {
+                    self.error = Some(why);
+                }
+                return Vec::new();
+            }
+            Answered::Changed => self.remember(),
+            Answered::Kept => {}
+        }
+        if self.waiting_for().is_none() {
+            self.selected = showing.or_else(|| self.selected.take());
+        }
+        let Some((repository_id, number)) = self.target else {
+            return Vec::new();
+        };
+        if self.files_are_of_another_commit() && !self.loading && self.settles < SETTLES_MAX {
+            self.settles += 1;
+            return vec![self.ask_detail(repository_id, number)];
+        }
+        if self.files.take_more_after() {
+            return self.load_more_files();
+        }
+        self.load_guide_file()
+    }
+
+    /// The path the guide's stop is in, while that file is not loaded.
+    fn waiting_for(&self) -> Option<&str> {
+        let guide = self.guide.as_ref().filter(|_| !self.guide_stale())?;
+        let path = guide.steps.get(self.guide_at?)?.path.as_str();
+        (self.selected.as_deref() == Some(path)
+            && self.files.get(path).is_none()
+            && self.files.can_load_more())
+        .then_some(path)
+    }
+
+    /// Load on until the file of the guide's stop is there.
+    fn load_guide_file(&mut self) -> Vec<Effect> {
+        if self.waiting_for().is_some() && !self.files.last_failed() {
+            self.load_more_files()
+        } else {
+            Vec::new()
+        }
     }
 
     /// The pull request has moved past the commit the guide was written for.
@@ -1099,14 +1385,16 @@ impl PullRequestPage {
         } else {
             "Generate review guide"
         };
-        let no_diff = self
-            .detail
-            .as_ref()
-            .is_none_or(|d| d.files.iter().all(|f| f.patch.is_none()));
+        let no_diff =
+            !self.files.can_load_more() && self.files.list().iter().all(|f| f.file.patch.is_none());
         let generate_disabled = if self.guide_writing {
             None
         } else if self.detail.is_none() {
-            Some("The pull request is still loading".to_owned())
+            Some("The pull request has not loaded yet".to_owned())
+        } else if self.diff_missing().is_some() {
+            Some("The diff could not be read, so there is nothing to write a guide from".to_owned())
+        } else if !self.files.known() {
+            Some("The files have not loaded yet".to_owned())
         } else if no_diff {
             Some("The forge gave no diff to write a guide from".to_owned())
         } else {
@@ -1160,6 +1448,16 @@ impl PullRequestPage {
             .collect()
     }
 
+    /// Why the files' patches could not be read, if they could not.
+    fn diff_missing(&self) -> Option<&str> {
+        self.files.diff_missing()
+    }
+
+    /// The commit the files on show are of.
+    fn files_head(&self) -> Option<&str> {
+        self.files.head_sha().or_else(|| self.head_sha())
+    }
+
     /// The commit the pull request is at now.
     fn head_sha(&self) -> Option<&str> {
         self.detail
@@ -1170,7 +1468,7 @@ impl PullRequestPage {
 
     /// Whether `draft` was written at an earlier head commit than the pull request has now.
     fn outdated(&self, draft: &DraftReviewComment) -> bool {
-        self.head_sha().is_some_and(|head| head != draft.head_sha)
+        self.files_head().is_some_and(|head| head != draft.head_sha)
     }
 
     fn run_stack(&mut self, action: StackActionKind) -> Vec<Effect> {
@@ -1371,20 +1669,32 @@ impl PullRequestPage {
             .iter()
             .find(|s| s.repository_id == repository_id && s.number == number)
         {
-            self.detail = Some(saved.detail.clone());
+            let mut detail = saved.detail.clone();
             self.capabilities.clone_from(&saved.capabilities);
             self.guide.clone_from(&saved.guide);
             self.fetched_at = Some(saved.fetched_at);
+            let kept = count_u32(detail.files.len());
+            if kept > 0 && detail.changed_files.is_some_and(|all| all > kept) {
+                detail.files_left_out = Some(format!(
+                    "Only the first {kept} files are saved on this device"
+                ));
+            }
+            self.take_files_of(&mut detail);
+            self.detail = Some(detail);
         }
     }
 
     /// Keep what the page shows on the device, newest first.
     fn remember(&mut self) {
-        let (Some((repository_id, number)), Some(detail), Some(fetched_at)) =
+        let (Some((repository_id, number)), Some(mut detail), Some(fetched_at)) =
             (self.target, self.detail.clone(), self.fetched_at)
         else {
             return;
         };
+        if !self.files_are_of_another_commit() {
+            detail.changed_files = self.files.total(detail.changed_files);
+            detail.files = self.files.to_save();
+        }
         self.saved
             .retain(|s| !(s.repository_id == repository_id && s.number == number));
         self.saved.insert(
@@ -1417,19 +1727,41 @@ impl PullRequestPage {
         Effect::SavePullRequestQueue(self.queue.clone())
     }
 
-    /// The daemon went away or came back. On coming back, what waits is sent first.
+    /// The daemon went away or came back. On coming back, what waits is sent first, and a page
+    /// with nothing to show is read.
     pub fn set_online(&mut self, online: bool) -> Vec<Effect> {
         self.offline = !online;
         if !online {
-            self.loading = false;
+            if self.loading {
+                // What was asked for went with the connection: its late failure is not news.
+                self.generation += 1;
+                self.loading = false;
+            }
+            self.files.cut_off();
             self.queue_sending = false;
+            self.explain_missing_copy();
             return Vec::new();
         }
-        if self.queue.is_empty() || self.queue_sending {
+        let mut effects = Vec::new();
+        if !self.queue.is_empty() && !self.queue_sending {
+            self.queue_sending = true;
+            effects.push(Effect::SendPullRequestQueue(self.queue.clone()));
+        }
+        // A page restored at launch counts as loading, but nothing was asked for it: there was
+        // no daemon yet.
+        if self.detail.is_none() || self.loading {
+            effects.extend(self.load());
+        }
+        effects
+    }
+
+    /// The daemon is back and followed: read a page that shows an older copy again. One that is
+    /// being read, or will be once what waited is sent, is left alone.
+    pub(crate) fn reconnected(&mut self) -> Vec<Effect> {
+        if self.loading || self.queue_sending {
             return Vec::new();
         }
-        self.queue_sending = true;
-        vec![Effect::SendPullRequestQueue(self.queue.clone())]
+        self.load()
     }
 
     /// Keep a write for the daemon.
@@ -1528,6 +1860,7 @@ impl PullRequestPage {
                 *self = Self {
                     target: Some((repository_id, number)),
                     generation: self.generation,
+                    files: self.files.emptied(),
                     keep_credits: self.keep_credits,
                     offline: self.offline,
                     saved: std::mem::take(&mut self.saved),
@@ -1537,12 +1870,7 @@ impl PullRequestPage {
                     ..Self::default()
                 };
                 self.show_saved();
-                if self.offline && self.detail.is_none() {
-                    self.error = Some(
-                        "Not saved on this device: open this pull request once while online"
-                            .to_owned(),
-                    );
-                }
+                self.explain_missing_copy();
                 self.load()
             }
             Event::Refresh | Event::Input(PullRequestInput::Refresh) => self.load(),
@@ -1553,17 +1881,11 @@ impl PullRequestPage {
                 capabilities,
             } => {
                 if generation == self.generation {
-                    self.detail = Some(*detail);
-                    self.capabilities = capabilities.map(|c| *c);
-                    self.via = None;
-                    self.signed_out = None;
-                    self.loading = false;
-                    self.error = None;
-                    self.fetched_at = Some(UnixMillis::now());
-                    self.remember();
+                    return self.take_detail(*detail, None, capabilities.map(|c| *c));
                 }
                 Vec::new()
             }
+            Event::FilesLoaded { ask, outcome } => self.take_files(ask, outcome),
             Event::LoadedVia {
                 generation,
                 machine,
@@ -1571,15 +1893,9 @@ impl PullRequestPage {
                 capabilities,
             } => {
                 if generation == self.generation {
-                    self.detail = Some(*detail);
-                    self.capabilities = capabilities
+                    let capabilities = capabilities
                         .map(|c| crate::pull_request_route::limit_to_reviews(*c, &machine));
-                    self.via = Some(machine);
-                    self.signed_out = None;
-                    self.loading = false;
-                    self.error = None;
-                    self.fetched_at = Some(UnixMillis::now());
-                    self.remember();
+                    return self.take_detail(*detail, Some(machine), capabilities);
                 }
                 Vec::new()
             }
@@ -1785,6 +2101,7 @@ impl PullRequestPage {
                         self.remember();
                         self.guide_error = None;
                         self.go_to_guide_step(0);
+                        return self.load_guide_file();
                     }
                     Err(message) => self.guide_error = Some(message),
                 }
@@ -1852,6 +2169,7 @@ impl PullRequestPage {
     fn input(&mut self, input: PullRequestInput) -> Vec<Effect> {
         match input {
             PullRequestInput::Refresh => return self.load(),
+            PullRequestInput::LoadMoreFiles => return self.load_more_files(),
             PullRequestInput::SelectTab { tab } => self.tab = tab,
             PullRequestInput::OpenCiLog { job_id } => {
                 let Some((repository_id, number)) = self.target else {
@@ -2071,7 +2389,7 @@ impl PullRequestPage {
                 let Some((repository_id, number)) = self.target else {
                     return Vec::new();
                 };
-                if self.guide_writing || self.detail.is_none() {
+                if self.guide_writing || self.detail.is_none() || self.diff_missing().is_some() {
                     return Vec::new();
                 }
                 self.guide_writing = true;
@@ -2087,6 +2405,7 @@ impl PullRequestPage {
                 if self.guide.is_some() && !self.guide_stale() {
                     self.tab = PullRequestTab::Files;
                     self.go_to_guide_step(0);
+                    return self.load_guide_file();
                 }
             }
             PullRequestInput::StopGuide => self.guide_at = None,
@@ -2097,11 +2416,13 @@ impl PullRequestPage {
                     } else {
                         at.saturating_sub(1)
                     });
+                    return self.load_guide_file();
                 }
             }
             PullRequestInput::GuideGoto { index } => {
                 if !self.guide_stale() {
                     self.go_to_guide_step(index as usize);
+                    return self.load_guide_file();
                 }
             }
             PullRequestInput::RebaseStack => {
@@ -2139,39 +2460,48 @@ impl PullRequestPage {
         Vec::new()
     }
 
-    fn files(&self) -> Vec<FileDiff> {
-        self.detail.as_ref().map_or_else(Vec::new, |d| {
-            d.files
-                .iter()
-                .map(|file| {
-                    let mut diff = file_diff(file);
-                    diff.looked_at = self.is_viewed(file);
-                    diff
-                })
-                .collect()
-        })
+    /// The paths of the files loaded, in the order the list has them.
+    fn order(&self) -> Vec<String> {
+        let paths: Vec<&str> = self
+            .files
+            .list()
+            .iter()
+            .map(|f| f.file.path.as_str())
+            .collect();
+        review_order(&paths)
+    }
+
+    /// The marks as they are looked up for every file: the hash of each marked path.
+    fn marks(&self) -> HashMap<&str, &str> {
+        self.viewed
+            .iter()
+            .map(|mark| (mark.path.as_str(), mark.hash.as_str()))
+            .collect()
     }
 
     /// Whether `file` is marked viewed at the version it has now: a push that changed it gives
-    /// another hash, so the mark no longer holds (otd drops it on the next read).
-    fn is_viewed(&self, file: &PullRequestFile) -> bool {
-        let hash = file.viewed_hash(self.head_sha());
-        self.viewed
-            .iter()
-            .any(|mark| mark.path == file.path && mark.hash == hash)
+    /// another hash, so the mark no longer holds (otd drops it on the next read). Without the
+    /// diff there is nothing to compare, and a mark is shown as otd keeps it.
+    fn is_viewed(&self, file: &LoadedFile, marks: &HashMap<&str, &str>) -> bool {
+        marks
+            .get(file.file.path.as_str())
+            .is_some_and(|hash| self.diff_missing().is_some() || *hash == file.hash)
     }
 
     /// Mark `path` viewed, or take the mark off, at once, and tell otd (which tells the forge).
     fn toggle_viewed(&mut self, path: &str) -> Vec<Effect> {
-        let (Some((repository_id, number)), Some(detail)) = (self.target, &self.detail) else {
+        let Some((repository_id, number)) = self.target else {
             return Vec::new();
         };
-        let Some(file) = detail.files.iter().find(|f| f.path == path) else {
+        if self.diff_missing().is_some() {
+            return Vec::new();
+        }
+        let Some(file) = self.files.get(path) else {
             return Vec::new();
         };
-        let hash = file.viewed_hash(self.head_sha());
+        let hash = file.hash.clone();
         let path = path.to_owned();
-        if self.is_viewed(file) {
+        if self.is_viewed(file, &self.marks()) {
             self.viewed.retain(|mark| mark.path != path);
             vec![Effect::UnmarkPullRequestViewed {
                 repository_id,
@@ -2198,12 +2528,16 @@ impl PullRequestPage {
 
     /// How many files are viewed, of all.
     fn viewed_progress(&self) -> ReviewProgressView {
-        let total = self.detail.as_ref().map_or(0, |d| d.files.len());
-        let looked = self
-            .detail
-            .as_ref()
-            .map_or(0, |d| d.files.iter().filter(|f| self.is_viewed(f)).count());
-        let (looked, total) = (count_u32(looked), count_u32(total));
+        let marks = self.marks();
+        let files = self.files.list();
+        let mut looked = files.iter().filter(|f| self.is_viewed(f, &marks)).count();
+        // otd checked the marks of the files that are not loaded here.
+        if !self.files.complete() {
+            let here: HashSet<&str> = files.iter().map(|f| f.file.path.as_str()).collect();
+            looked += marks.keys().filter(|path| !here.contains(*path)).count();
+        }
+        let total = self.files_total().unwrap_or_else(|| count_u32(files.len()));
+        let looked = count_u32(looked).min(total);
         ReviewProgressView {
             looked,
             total,
@@ -2217,11 +2551,17 @@ impl PullRequestPage {
         }
     }
 
+    /// How many files the pull request changes, as far as is known.
+    fn files_total(&self) -> Option<u32> {
+        self.files
+            .total(self.detail.as_ref().and_then(|d| d.changed_files))
+    }
+
     fn review_input(&mut self, input: ChangesInput) -> Vec<Effect> {
         match input {
             ChangesInput::SelectFile { path, .. } => self.selected = Some(path),
             ChangesInput::StepFile { direction } => {
-                let order = review_paths(&self.files());
+                let order = self.order();
                 let at = self
                     .shown_path(&order)
                     .and_then(|path| order.iter().position(|p| *p == path));
@@ -2235,7 +2575,7 @@ impl PullRequestPage {
                 }
             }
             ChangesInput::PickCommentLine { hunk, line } => {
-                let Some(path) = self.shown_path(&review_paths(&self.files())) else {
+                let Some(path) = self.shown_path(&self.order()) else {
                     return Vec::new();
                 };
                 let pick = Pick {
@@ -2252,7 +2592,7 @@ impl PullRequestPage {
             }
             ChangesInput::ToggleLookedAt { path, .. } => return self.toggle_viewed(&path),
             ChangesInput::ToggleSelectedLookedAt => {
-                if let Some(path) = self.shown_path(&review_paths(&self.files())) {
+                if let Some(path) = self.shown_path(&self.order()) {
                     return self.toggle_viewed(&path);
                 }
             }
@@ -2265,8 +2605,8 @@ impl PullRequestPage {
 
     /// The line `pick` names in the patch: where a comment on it goes.
     fn line_at(&self, pick: &Pick) -> Option<(ReviewLineSide, u32)> {
-        let file = self.files().into_iter().find(|f| f.path == pick.path)?;
-        let hunks = hunk_views(&file.hunks, None);
+        let file = self.files.get(&pick.path)?;
+        let hunks = hunk_views(&file.diff.hunks, None);
         let line = hunks.get(pick.hunk)?.lines.get(pick.line)?;
         place(line)
     }
@@ -2291,7 +2631,8 @@ impl PullRequestPage {
                 body,
             }];
         }
-        let (Some(pick), Some(head_sha)) = (self.pick.clone(), self.head_sha().map(str::to_owned))
+        let (Some(pick), Some(head_sha)) =
+            (self.pick.clone(), self.files_head().map(str::to_owned))
         else {
             return Vec::new();
         };
@@ -2452,6 +2793,9 @@ impl PullRequestPage {
     }
 
     fn shown_path(&self, order: &[String]) -> Option<String> {
+        if self.waiting_for().is_some() {
+            return None;
+        }
         self.selected
             .as_ref()
             .filter(|path| order.contains(path))
@@ -2460,33 +2804,77 @@ impl PullRequestPage {
     }
 
     fn files_view(&self, options: DiffOptions, now_ms: i64) -> PullRequestFilesView {
-        let Some(detail) = &self.detail else {
-            return PullRequestFilesView {
-                review: None,
-                message: None,
-                bar: None,
-                guide: self.guide_view(now_ms),
-            };
+        let nothing = PullRequestFilesView {
+            loading: false,
+            diff_missing: None,
+            review: None,
+            message: None,
+            more: None,
+            notice: None,
+            file_note: None,
+            waiting: None,
+            bar: None,
+            guide: self.guide_view(now_ms),
         };
-        if detail.files.is_empty() {
+        let Some(detail) = &self.detail else {
+            return nothing;
+        };
+        let asking = self.loading || self.files.loading_first();
+        let diff_missing = self
+            .diff_missing()
+            .map(|reason| PullRequestDiffMissingView {
+                reason: reason.to_owned(),
+                retrying: asking,
+                can_retry: !self.offline && !asking,
+            });
+        let can_mark = diff_missing.is_none();
+        let files = self.files.list();
+        if files.is_empty() {
+            let message = if diff_missing.is_some() || self.files.loading() {
+                None
+            } else if self.files.known() {
+                Some("This pull request changes no files.")
+            } else if self.offline {
+                Some("The files of this pull request are not saved on this device.")
+            } else {
+                Some("The files of this pull request have not been read.")
+            };
             return PullRequestFilesView {
-                review: None,
-                message: Some("This pull request changes no files.".to_owned()),
+                loading: self.files.loading() && diff_missing.is_none(),
+                diff_missing,
+                message: message.map(str::to_owned),
                 bar: self.review_bar(),
-                guide: self.guide_view(now_ms),
+                ..nothing
             };
         }
-        let files = self.files();
-        let order = review_paths(&files);
+        let order = self.order();
         let shown = self.shown_path(&order);
+        let marks = self.marks();
+        let total = self.files_total();
         let views: Vec<ChangedFileView> = files
             .iter()
-            .map(|file| changed_file_view(file, false, true))
+            .map(|file| ChangedFileView {
+                looked_at: self.is_viewed(file, &marks),
+                ..changed_file_view(&file.diff, false, can_mark)
+            })
             .collect();
-        let selected = shown.as_ref().and_then(|path| {
-            let file = files.iter().find(|f| f.path == *path)?;
+        let file_note = shown.as_ref().filter(|_| can_mark).and_then(|path| {
+            let file = &self.files.get(path)?.file;
+            Some(PullRequestFileNoteView {
+                text: format!("{}.", file.patch_omitted.as_ref()?),
+                open: file
+                    .url
+                    .clone()
+                    .or_else(|| (!detail.url.is_empty()).then(|| detail.url.clone()))
+                    .map(|url| Intent::OpenUrl { url }),
+            })
+        });
+        // With no patch to draw, the notice stands where the diff would be.
+        let selected = shown.as_ref().filter(|_| can_mark).and_then(|path| {
+            let loaded = self.files.get(path)?;
             let at = order.iter().position(|p| p == path)?;
-            let mut file = file.clone();
+            let mut file = loaded.diff.clone();
+            file.looked_at = self.is_viewed(loaded, &marks);
             if options.hide_whitespace {
                 for hunk in &mut file.hunks {
                     hide_whitespace_changes(hunk);
@@ -2511,7 +2899,11 @@ impl PullRequestPage {
                 binary: file.binary,
                 submodule: false,
                 hunks,
-                position_label: format!("{} of {}", at + 1, order.len()),
+                position_label: format!(
+                    "{} of {}",
+                    at + 1,
+                    total.unwrap_or_else(|| count_u32(order.len()))
+                ),
                 can_previous: at > 0,
                 can_next: at + 1 < order.len(),
                 looked_at: file.looked_at,
@@ -2528,8 +2920,22 @@ impl PullRequestPage {
                 find_opened: false,
             })
         });
-        let count = u32::try_from(views.len()).unwrap_or(u32::MAX);
+        let count = total.unwrap_or_else(|| count_u32(views.len()));
         PullRequestFilesView {
+            loading: false,
+            more: self
+                .files
+                .more_view(detail.changed_files, &detail.url, self.offline),
+            notice: self.files.notice().map(str::to_owned),
+            file_note,
+            waiting: self.waiting_for().map(|path| {
+                if self.files.loading() {
+                    format!("Loading {path}…")
+                } else {
+                    format!("{path} is not loaded yet. Load more files to reach it.")
+                }
+            }),
+            diff_missing,
             review: Some(ChangesReviewView {
                 tabs: Vec::new(),
                 turn_picks: Vec::new(),
@@ -2576,12 +2982,18 @@ impl PullRequestPage {
         let thread_count = threads.as_ref().map(|t| count_u32(t.len()));
         let conversation_count =
             count_u32(detail.comments.len()).saturating_add(thread_count.unwrap_or(0));
+        // A part that could not be read has no count: 0 would say there is none.
+        let read = |part| known && detail.missing_reason(part).is_none();
         let counts = |tab: PullRequestTab| match tab {
             PullRequestTab::Overview => None,
-            PullRequestTab::Conversation => known.then_some(conversation_count),
+            PullRequestTab::Conversation => (read(PullRequestPart::Comments)
+                && read(PullRequestPart::ReviewThreads))
+            .then_some(conversation_count),
             PullRequestTab::Checks => detail.checks.as_ref().map(|c| count_u32(c.len())),
-            PullRequestTab::Commits => known.then(|| count_u32(detail.commits.len())),
-            PullRequestTab::Files => known.then(|| count_u32(detail.files.len())),
+            PullRequestTab::Commits => {
+                read(PullRequestPart::Commits).then(|| count_u32(detail.commits.len()))
+            }
+            PullRequestTab::Files => self.files_total(),
         };
         let tabs = PullRequestTab::ALL
             .iter()
@@ -2604,16 +3016,17 @@ impl PullRequestPage {
             (Some(head), Some(base)) => Some(format!("{} → {}", head.name, base.name)),
             _ => None,
         };
+        let phase = self.phase();
         PullRequestDetailView {
+            phase,
             automation_runs: None,
             loading: self.loading,
-            error: self.error.clone(),
+            error: self.error.clone().or_else(|| {
+                (phase == PullRequestPhase::Failed)
+                    .then(|| "This pull request has not been read".to_owned())
+            }),
             number_label: format!("#{number}"),
-            title: if known {
-                detail.title.clone()
-            } else {
-                format!("Pull request #{number}")
-            },
+            title: detail.title.clone(),
             state_label: if known {
                 state_label.to_owned()
             } else {
@@ -2655,6 +3068,7 @@ impl PullRequestPage {
                     author: c.author.clone(),
                 })
                 .collect(),
+            commits_note: unread_note(&detail, PullRequestPart::Commits),
             files: self.files_view(options, now_ms),
             busy: self.writing,
             offline: self.offline,
@@ -2768,8 +3182,11 @@ impl PullRequestPage {
                 .map(|(n, c)| comment(format!("comment-{n}"), c))
                 .collect(),
             threads,
-            threads_note: detail.review_threads.is_none().then(|| {
-                "This forge does not give the line discussions of a pull request.".to_owned()
+            comments_note: unread_note(detail, PullRequestPart::Comments),
+            threads_note: unread_note(detail, PullRequestPart::ReviewThreads).or_else(|| {
+                detail.review_threads.is_none().then(|| {
+                    "This forge does not give the line discussions of a pull request.".to_owned()
+                })
             }),
             new_comment: PullRequestNewCommentView {
                 reviews: [
@@ -2801,6 +3218,36 @@ pub fn fetched_label(now_ms: i64, at: UnixMillis) -> String {
         "Fetched {}",
         crate::automations::relative_time(now_ms, at.0)
     )
+}
+
+/// Why `part` is not on the page, when it could not be read: unknown, never "none".
+fn unread_note(detail: &PullRequestDetail, part: PullRequestPart) -> Option<String> {
+    detail
+        .missing_reason(part)
+        .map(|reason| format!("Not known: {reason}."))
+}
+
+/// What a merge of `detail` would be made without having seen.
+fn merge_caution(detail: &PullRequestDetail) -> Option<String> {
+    let mut lines = Vec::new();
+    let unread = detail.unread_before_merge();
+    if !unread.is_empty() {
+        let what = PullRequestPart::labels(&unread);
+        let mut letters = what.chars();
+        let first: String = letters
+            .next()
+            .into_iter()
+            .flat_map(char::to_uppercase)
+            .collect();
+        lines.push(format!(
+            "{first}{} could not be read. Look at them on the forge before you merge.",
+            letters.as_str()
+        ));
+    }
+    if detail.missing_reason(PullRequestPart::Commits).is_some() {
+        lines.push("The commits could not be read, so the message leaves them out.".to_owned());
+    }
+    (!lines.is_empty()).then(|| lines.join(" "))
 }
 
 fn count_u32(n: usize) -> u32 {
@@ -2838,6 +3285,7 @@ fn comment_view(key: String, comment: &PullRequestComment, now_ms: i64) -> PullR
 }
 
 fn overview(detail: &PullRequestDetail) -> PullRequestOverviewView {
+    let approvals_unread = detail.missing_reason(PullRequestPart::Approvals).is_some();
     let mut facts = Vec::new();
     if let Some(mergeability) = detail.mergeability {
         let (value, tone) = match mergeability {
@@ -2888,6 +3336,10 @@ fn overview(detail: &PullRequestDetail) -> PullRequestOverviewView {
             .iter()
             .map(|r| {
                 let (state_label, tone) = match r.state {
+                    // Asked, and whether they answered could not be read.
+                    PullRequestReviewState::Requested if approvals_unread => {
+                        ("Not known", Tone::Warning)
+                    }
                     PullRequestReviewState::Requested => ("Review requested", Tone::Neutral),
                     PullRequestReviewState::Approved => ("Approved", Tone::Success),
                     PullRequestReviewState::ChangesRequested => ("Changes requested", Tone::Danger),
@@ -2901,6 +3353,7 @@ fn overview(detail: &PullRequestDetail) -> PullRequestOverviewView {
                 }
             })
             .collect(),
+        reviewers_note: unread_note(detail, PullRequestPart::Approvals),
         labels: detail.labels.clone(),
         merge: None,
         stack: None,
@@ -2923,7 +3376,11 @@ fn checks(detail: &PullRequestDetail) -> PullRequestChecksView {
             approve_runs: None,
             summary: String::new(),
             checks: Vec::new(),
-            note: Some("This forge does not give the checks of a pull request.".to_owned()),
+            note: Some(
+                unread_note(detail, PullRequestPart::Checks).unwrap_or_else(|| {
+                    "This forge does not give the checks of a pull request.".to_owned()
+                }),
+            ),
         };
     };
     let failed = checks
@@ -2982,7 +3439,7 @@ fn checks(detail: &PullRequestDetail) -> PullRequestChecksView {
 // ----- patches -----
 
 /// A forge's file with its patch as the diff the Changes view draws.
-fn file_diff(file: &PullRequestFile) -> FileDiff {
+pub(crate) fn file_diff(file: &PullRequestFile) -> FileDiff {
     let hunks = file.patch.as_deref().map(parse_patch).unwrap_or_default();
     let counted = |kind| {
         hunks
@@ -3004,7 +3461,9 @@ fn file_diff(file: &PullRequestFile) -> FileDiff {
         path: file.path.clone(),
         original_path: file.old_path.clone(),
         kind,
-        binary: false,
+        // No patch and no count of lines: the list says neither +0 nor −0.
+        binary: file.patch_omitted.is_some()
+            && file.additions.unwrap_or(0) + file.deletions.unwrap_or(0) == 0,
         additions: file
             .additions
             .unwrap_or_else(|| u32::try_from(counted(DiffLineKind::Added)).unwrap_or(u32::MAX)),
@@ -3198,10 +3657,7 @@ mod tests {
             repository_id: id,
             number: 7,
         });
-        assert!(matches!(
-            effects.as_slice(),
-            [Effect::LoadPullRequestDetail { .. }]
-        ));
+        assert!(asks(&effects));
         page.update(Event::Loaded {
             generation: page.generation,
             detail: Box::new(detail()),
@@ -3242,6 +3698,136 @@ mod tests {
         });
         let view = next.view("apex", now, DiffOptions::default());
         assert!(view.error.is_some_and(|e| e.contains("Not saved")));
+    }
+
+    fn opened() -> PullRequestPage {
+        let mut page = PullRequestPage::new();
+        page.update(Event::Opened {
+            repository_id: repository(),
+            number: 7,
+        });
+        page
+    }
+
+    fn drawn(page: &PullRequestPage) -> PullRequestDetailView {
+        page.view("apex", 0, DiffOptions::default())
+    }
+
+    fn asks(effects: &[Effect]) -> bool {
+        matches!(
+            effects,
+            [
+                Effect::LoadPullRequestDetail { .. },
+                Effect::LoadPullRequestFiles { cursor: None, .. }
+            ]
+        )
+    }
+
+    #[test]
+    fn a_pull_request_not_loaded_yet_is_loading_and_claims_nothing() {
+        let view = drawn(&opened());
+        assert_eq!(view.phase, PullRequestPhase::Loading);
+        assert!(view.loading);
+        assert_eq!(view.error, None);
+        assert_eq!(view.number_label, "#7");
+        assert!(view.title.is_empty() && view.state_label.is_empty());
+        assert!(view.tabs.iter().all(|tab| tab.count.is_none()));
+        assert!(!view.files.guide.can_generate);
+    }
+
+    #[test]
+    fn a_loaded_pull_request_with_nothing_in_it_is_loaded_and_a_refresh_keeps_it() {
+        let mut page = opened();
+        page.update(Event::Loaded {
+            generation: page.generation,
+            detail: Box::new(PullRequestDetail {
+                number: 7,
+                title: "Empty".to_owned(),
+                ..PullRequestDetail::default()
+            }),
+            capabilities: None,
+        });
+        let view = drawn(&page);
+        assert_eq!(view.phase, PullRequestPhase::Loaded);
+        assert!(!view.loading);
+        assert!(view.overview.description.is_none());
+        assert!(view.overview.reviewers.is_empty() && view.overview.labels.is_empty());
+
+        assert!(asks(&page.update(Event::Input(PullRequestInput::Refresh))));
+        let view = drawn(&page);
+        assert_eq!(view.phase, PullRequestPhase::Loaded);
+        assert!(view.loading);
+        assert_eq!(view.title, "Empty");
+
+        // A refresh that fails keeps it too, with the reason.
+        page.update(Event::LoadFailed {
+            generation: page.generation,
+            failure: ClientFailure::new(crate::client::FailureKind::Other, "HTTP 502"),
+        });
+        let view = drawn(&page);
+        assert_eq!(view.phase, PullRequestPhase::Loaded);
+        assert_eq!(view.error.as_deref(), Some("HTTP 502"));
+    }
+
+    #[test]
+    fn a_first_load_that_fails_says_why_and_can_be_tried_again() {
+        let mut page = opened();
+        page.update(Event::LoadFailed {
+            generation: page.generation,
+            failure: ClientFailure::new(crate::client::FailureKind::Other, "HTTP 502"),
+        });
+        let view = drawn(&page);
+        assert_eq!(view.phase, PullRequestPhase::Failed);
+        assert!(!view.loading);
+        assert_eq!(view.error.as_deref(), Some("HTTP 502"));
+
+        assert!(asks(&page.update(Event::Input(PullRequestInput::Refresh))));
+        let view = drawn(&page);
+        assert_eq!(view.phase, PullRequestPhase::Loading);
+        assert_eq!(view.error, None);
+
+        // Failed is never without a reason.
+        assert!(drawn(&PullRequestPage::new()).error.is_some());
+    }
+
+    #[test]
+    fn a_first_load_cut_off_by_a_lost_connection_says_so_and_goes_on_when_it_is_back() {
+        let mut page = opened();
+        let cut_off = page.generation;
+        page.set_online(false);
+        page.update(Event::LoadFailed {
+            generation: cut_off,
+            failure: ClientFailure::new(crate::client::FailureKind::Other, "connection closed"),
+        });
+        let view = drawn(&page);
+        assert_eq!(view.phase, PullRequestPhase::Failed);
+        assert!(view.error.is_some_and(|e| e.contains("Not saved")));
+        assert!(asks(&page.set_online(true)));
+        assert_eq!(drawn(&page).phase, PullRequestPhase::Loading);
+        assert!(page.reconnected().is_empty(), "it is being read already");
+    }
+
+    #[test]
+    fn a_page_opened_before_the_daemon_was_there_is_read_once_it_is() {
+        // At launch: the page's own request had no daemon to go to.
+        let mut page = opened();
+        assert!(asks(&page.set_online(true)));
+        // One with an older copy is read again after a reconnect.
+        let mut page = loaded();
+        page.set_online(false);
+        assert!(page.set_online(true).is_empty());
+        assert!(asks(&page.reconnected()));
+    }
+
+    #[test]
+    fn another_pull_request_is_never_drawn_with_this_ones_content() {
+        let page = loaded();
+        let view = drawn(&page.elsewhere(repository(), 8));
+        assert_eq!(view.phase, PullRequestPhase::Loading);
+        assert_eq!(view.number_label, "#8");
+        assert!(view.title.is_empty());
+        let (id, number) = page.target.expect("target");
+        assert_eq!(drawn(&page.elsewhere(id, number)).title, "Fix it");
     }
 
     #[test]
@@ -3591,10 +4177,7 @@ mod tests {
                 .is_empty()
         );
         let effects = page.update(Event::Written { outcome: Ok(()) });
-        assert!(matches!(
-            effects.as_slice(),
-            [Effect::LoadPullRequestDetail { .. }]
-        ));
+        assert!(asks(&effects));
         let effects = page.update(Event::Input(PullRequestInput::SetResolved {
             thread_id: "T1".to_owned(),
             resolved: true,
@@ -3691,6 +4274,123 @@ mod tests {
         let view = page.view("apex", 0, DiffOptions::default());
         assert!(view.conversation.threads_note.is_some());
         assert!(view.checks.note.is_some());
+    }
+
+    fn loaded_without(parts: &[PullRequestPart]) -> PullRequestPage {
+        let mut page = loaded();
+        let mut detail = detail();
+        for part in parts {
+            detail.mark_missing(*part, "GitHub did not send it");
+        }
+        page.load();
+        page.update(Event::Loaded {
+            generation: page.generation,
+            detail: Box::new(detail),
+            capabilities: Some(Box::new(all_supported())),
+        });
+        page
+    }
+
+    #[test]
+    fn a_missing_diff_is_told_on_the_files_tab_alone_and_can_be_tried_again() {
+        let mut page = loaded_without(&[PullRequestPart::Diff]);
+        let (view, whole) = (drawn(&page), drawn(&loaded()));
+        assert_eq!(view.phase, PullRequestPhase::Loaded);
+        assert_eq!(view.error, None);
+        assert_eq!(view.overview, whole.overview);
+        assert_eq!(view.conversation, whole.conversation);
+        assert_eq!(view.checks, whole.checks);
+        assert_eq!(view.commits, whole.commits);
+        assert_eq!(view.tabs, whole.tabs, "the files are still counted");
+
+        let missing = view.files.diff_missing.expect("a notice");
+        assert_eq!(missing.reason, "GitHub did not send it");
+        assert!(missing.can_retry && !missing.retrying);
+        let review = view.files.review.expect("the files");
+        assert!(review.selected.is_none(), "no diff that reads as empty");
+        assert!(!view.files.guide.can_generate);
+        assert!(
+            page.update(Event::Input(PullRequestInput::GenerateGuide))
+                .is_empty()
+        );
+
+        assert!(asks(&page.update(Event::Input(PullRequestInput::Refresh))));
+        let missing = drawn(&page).files.diff_missing.expect("a notice");
+        assert!(missing.retrying && !missing.can_retry);
+        page.update(Event::Loaded {
+            generation: page.generation,
+            detail: Box::new(detail()),
+            capabilities: Some(Box::new(all_supported())),
+        });
+        let files = drawn(&page).files;
+        assert_eq!(files.diff_missing, None);
+        assert!(files.review.is_some_and(|review| review.selected.is_some()));
+    }
+
+    #[test]
+    fn parts_that_could_not_be_read_are_unknown_and_never_none_or_passed() {
+        let page = loaded_without(&[
+            PullRequestPart::Files,
+            PullRequestPart::ReviewThreads,
+            PullRequestPart::Comments,
+            PullRequestPart::Approvals,
+            PullRequestPart::Checks,
+            PullRequestPart::Commits,
+            PullRequestPart::MergeMethods,
+        ]);
+        let view = drawn(&page);
+        assert!(view.tabs.iter().all(|tab| tab.count.is_none()));
+        let unknown = Some("Not known: GitHub did not send it.");
+        assert_eq!(view.checks.note.as_deref(), unknown);
+        assert!(view.checks.summary.is_empty());
+        assert_eq!(view.conversation.comments_note.as_deref(), unknown);
+        assert_eq!(view.conversation.threads_note.as_deref(), unknown);
+        assert_eq!(view.commits_note.as_deref(), unknown);
+        assert_eq!(view.overview.reviewers_note.as_deref(), unknown);
+        assert!(view.files.review.is_none() && view.files.diff_missing.is_some());
+        assert_eq!(view.files.message, None, "not \"changes no files\"");
+
+        let merge = view.overview.merge.expect("merge");
+        let caution = merge.caution.expect("a caution");
+        assert!(
+            caution
+                .starts_with("The checks, the approvals and the review threads could not be read."),
+            "{caution}"
+        );
+        assert!(caution.contains("The commits could not be read"));
+        assert!(
+            merge
+                .methods_note
+                .is_some_and(|note| note.contains("could not be read"))
+        );
+        assert_eq!(
+            drawn(&loaded()).overview.merge.expect("merge").caution,
+            None
+        );
+    }
+
+    #[test]
+    fn a_reviewer_whose_answer_could_not_be_read_is_not_shown_as_waiting() {
+        let mut page = loaded_without(&[PullRequestPart::Approvals]);
+        if let Some(detail) = &mut page.detail {
+            detail.reviewers[0].state = PullRequestReviewState::Requested;
+        }
+        assert_eq!(drawn(&page).overview.reviewers[0].state_label, "Not known");
+    }
+
+    #[test]
+    fn a_viewed_mark_still_shows_while_the_diff_is_missing() {
+        let mut page = loaded_without(&[PullRequestPart::Diff]);
+        let (repository_id, number) = page.target.expect("target");
+        page.viewed = vec![ViewedFile {
+            repository_id,
+            number,
+            path: "src/a.rs".to_owned(),
+            hash: "of the patch".to_owned(),
+            marked_at: UnixMillis(0),
+        }];
+        assert_eq!(page.viewed_progress().looked, 1);
+        assert!(page.toggle_viewed("src/a.rs").is_empty());
     }
 
     #[test]
@@ -3817,10 +4517,7 @@ mod tests {
         ));
         // Written reads the page and the drafts again.
         let effects = page.update(Event::Written { outcome: Ok(()) });
-        assert!(matches!(
-            effects.as_slice(),
-            [Effect::LoadPullRequestDetail { .. }]
-        ));
+        assert!(asks(&effects));
         assert_eq!(
             page.view("", 0, DiffOptions::default())
                 .files
@@ -3935,6 +4632,9 @@ mod tests {
         let merge = merge.expect("an open pull request has a merge control");
         let ids: Vec<&str> = merge.choices.iter().map(|c| c.id.as_str()).collect();
         assert_eq!(ids, ["squash", "merge"]);
+        let labels: Vec<&str> = merge.choices.iter().map(|c| c.label.as_str()).collect();
+        assert_eq!(labels, ["Squash", "Merge"]);
+        assert_eq!(merge.merge_label, "Squash and merge");
         assert!(merge.methods_note.is_some_and(|n| n.contains("rebase")));
         assert!(merge.can_merge);
     }
@@ -4198,5 +4898,428 @@ mod tests {
             panel.error.as_deref(),
             Some("no guide written: text generation is off")
         );
+    }
+
+    // ----- files by the page -----
+
+    fn head(sha: &str) -> Option<ot_client::domain::PullRequestRef> {
+        Some(ot_client::domain::PullRequestRef {
+            name: "feature".to_owned(),
+            sha: Some(sha.to_owned()),
+        })
+    }
+
+    /// Files `from..to` of 250 at commit `sha`, the first of a page in the repository's root.
+    fn files_page(sha: &str, from: usize, to: usize) -> PullRequestFilesPage {
+        PullRequestFilesPage {
+            files: (from..to)
+                .map(|n| PullRequestFile {
+                    path: if n % 100 == 0 {
+                        format!("root{n}.rs")
+                    } else {
+                        format!("src/f{n:03}.rs")
+                    },
+                    patch: Some(format!("@@ -1 +1,2 @@\n a\n+{n}")),
+                    additions: Some(1),
+                    deletions: Some(0),
+                    ..PullRequestFile::default()
+                })
+                .collect(),
+            next: (to < 250).then(|| format!("{to}:{sha}")),
+            total: Some(250),
+            head_sha: Some(sha.to_owned()),
+            ..PullRequestFilesPage::default()
+        }
+    }
+
+    fn take_detail_at(page: &mut PullRequestPage, sha: &str) -> Vec<Effect> {
+        page.update(Event::Loaded {
+            generation: page.generation,
+            detail: Box::new(PullRequestDetail {
+                head: head(sha),
+                files: Vec::new(),
+                changed_files: Some(250),
+                ..detail()
+            }),
+            capabilities: Some(Box::new(all_supported())),
+        })
+    }
+
+    fn ask_of(effects: &[Effect]) -> u64 {
+        effects
+            .iter()
+            .find_map(|effect| match effect {
+                Effect::LoadPullRequestFiles { ask, .. } => Some(*ask),
+                _ => None,
+            })
+            .expect("files asked for")
+    }
+
+    fn take_page(
+        page: &mut PullRequestPage,
+        asked: &[Effect],
+        answer: PullRequestFilesPage,
+    ) -> Vec<Effect> {
+        page.update(Event::FilesLoaded {
+            ask: ask_of(asked),
+            outcome: Ok(Box::new(answer)),
+        })
+    }
+
+    fn fail_page(page: &mut PullRequestPage, asked: &[Effect], why: &str) -> Vec<Effect> {
+        page.update(Event::FilesLoaded {
+            ask: ask_of(asked),
+            outcome: Err(ClientFailure::new(crate::client::FailureKind::Invalid, why)),
+        })
+    }
+
+    /// The page with its first 100 of 250 files, at commit `a`.
+    fn first_of_many() -> PullRequestPage {
+        let mut page = PullRequestPage::new();
+        let asked = page.update(Event::Opened {
+            repository_id: repository(),
+            number: 7,
+        });
+        assert!(take_detail_at(&mut page, "a").is_empty());
+        assert!(take_page(&mut page, &asked, files_page("a", 0, 100)).is_empty());
+        page
+    }
+
+    fn files_tab(view: &PullRequestDetailView) -> Option<u32> {
+        view.tabs.last().and_then(|tab| tab.count)
+    }
+
+    fn selected(view: &PullRequestDetailView) -> Option<&str> {
+        let review = view.files.review.as_ref()?;
+        Some(review.selected.as_ref()?.path.as_str())
+    }
+
+    fn press_more(page: &mut PullRequestPage) -> Vec<Effect> {
+        page.update(Event::Input(PullRequestInput::LoadMoreFiles))
+    }
+
+    #[test]
+    fn the_details_show_before_the_files_and_say_how_many_there_are() {
+        let mut page = PullRequestPage::new();
+        let asked = page.update(Event::Opened {
+            repository_id: repository(),
+            number: 7,
+        });
+        assert!(take_detail_at(&mut page, "a").is_empty());
+        let view = drawn(&page);
+        assert_eq!(view.phase, PullRequestPhase::Loaded);
+        assert!(!view.loading);
+        assert_eq!(files_tab(&view), Some(250));
+        assert!(view.files.loading && view.files.message.is_none());
+        assert!(!view.files.guide.can_generate);
+
+        take_page(&mut page, &asked, files_page("a", 0, 100));
+        let view = drawn(&page);
+        assert!(!view.files.loading);
+        assert_eq!(files_tab(&view), Some(250));
+        let more = view.files.more.expect("more");
+        assert_eq!(more.count_label, "100 of 250 files");
+        assert_eq!(more.button_label.as_deref(), Some("Load more files"));
+        assert!(more.can_load && view.files.guide.can_generate);
+    }
+
+    #[test]
+    fn more_files_keep_the_open_file_the_marks_and_the_drafts() {
+        let mut page = first_of_many();
+        let (repository_id, number) = page.target.expect("target");
+        // Nobody picked a file: the first one shows, and goes on showing.
+        assert_eq!(selected(&drawn(&page)), Some("root0.rs"));
+        page.update(Event::Input(PullRequestInput::Review {
+            input: ChangesInput::SelectFile {
+                key: KEY.to_owned(),
+                path: "src/f005.rs".to_owned(),
+            },
+        }));
+        page.update(Event::Input(PullRequestInput::Review {
+            input: ChangesInput::ToggleSelectedLookedAt,
+        }));
+        // One marked on the forge, on a page not loaded yet, counts.
+        page.viewed.push(ViewedFile {
+            repository_id,
+            number,
+            path: "src/f240.rs".to_owned(),
+            hash: files_page("a", 240, 241).files[0].viewed_hash(Some("a")),
+            marked_at: UnixMillis(0),
+        });
+        drafts_loaded(&mut page, Vec::new());
+        let draft = DraftReviewComment {
+            path: "src/f005.rs".to_owned(),
+            ..stored(&page, "a", 2, "why?")
+        };
+        drafts_loaded(&mut page, vec![draft]);
+        let before = drawn(&page);
+        let progress = before.files.review.as_ref().map(|r| r.progress.clone());
+        assert_eq!(progress.map(|p| (p.looked, p.total)), Some((2, 250)));
+
+        let asked = press_more(&mut page);
+        assert!(matches!(
+            asked.as_slice(),
+            [Effect::LoadPullRequestFiles { cursor: Some(at), .. }] if at == "100:a"
+        ));
+        let more = drawn(&page).files.more.expect("more");
+        assert!(more.loading && !more.can_load);
+        assert!(press_more(&mut page).is_empty(), "one page at a time");
+        take_page(&mut page, &asked, files_page("a", 100, 200));
+        let asked = press_more(&mut page);
+        take_page(&mut page, &asked, files_page("a", 200, 250));
+
+        let after = drawn(&page);
+        assert_eq!(after.files.more, None, "that was all");
+        assert_eq!(files_tab(&after), Some(250));
+        let (before, after) = (
+            before.files.review.expect("review"),
+            after.files.review.expect("review"),
+        );
+        assert_eq!(after.progress, before.progress);
+        let (before, after) = (
+            before.selected.expect("selected"),
+            after.selected.expect("selected"),
+        );
+        assert_eq!(after.path, "src/f005.rs");
+        assert!(after.looked_at);
+        assert_eq!(after.hunks, before.hunks, "the draft is under its line");
+        assert!(after.hunks[0].lines.iter().any(|l| !l.comments.is_empty()));
+    }
+
+    #[test]
+    fn a_page_that_fails_keeps_the_files_and_is_tried_again_in_place() {
+        let mut page = first_of_many();
+        let asked = press_more(&mut page);
+        fail_page(&mut page, &asked, "GitHub did not send the files");
+        let view = drawn(&page);
+        assert_eq!(view.error, None);
+        assert_eq!(view.files.diff_missing, None);
+        assert_eq!(selected(&view), Some("root0.rs"));
+        let more = view.files.more.expect("more");
+        assert_eq!(more.error.as_deref(), Some("GitHub did not send the files"));
+        assert_eq!(more.button_label.as_deref(), Some("Try again"));
+
+        let again = press_more(&mut page);
+        assert!(matches!(
+            again.as_slice(),
+            [Effect::LoadPullRequestFiles { cursor: Some(at), .. }] if at == "100:a"
+        ));
+        take_page(&mut page, &again, files_page("a", 100, 200));
+        let more = drawn(&page).files.more.expect("more");
+        assert_eq!(
+            (more.count_label.as_str(), more.error),
+            ("200 of 250 files", None)
+        );
+    }
+
+    #[test]
+    fn a_first_page_that_fails_leaves_the_other_tabs_and_can_be_tried_again() {
+        let mut page = PullRequestPage::new();
+        let asked = page.update(Event::Opened {
+            repository_id: repository(),
+            number: 7,
+        });
+        take_detail_at(&mut page, "a");
+        fail_page(&mut page, &asked, "HTTP 502");
+        let view = drawn(&page);
+        assert_eq!((view.phase, view.error), (PullRequestPhase::Loaded, None));
+        assert_eq!(view.files.message, None, "not \"changes no files\"");
+        assert!(
+            view.files
+                .diff_missing
+                .is_some_and(|missing| missing.can_retry)
+        );
+        let asked = page.update(Event::Input(PullRequestInput::Refresh));
+        assert!(asks(&asked));
+        take_page(&mut page, &asked, files_page("a", 0, 100));
+        assert!(drawn(&page).files.review.is_some());
+    }
+
+    #[test]
+    fn a_push_between_two_pages_starts_again_and_reads_the_details_too() {
+        let mut page = first_of_many();
+        let asked = press_more(&mut page);
+        let moved = PullRequestFilesPage {
+            restarted: true,
+            ..files_page("b", 0, 100)
+        };
+        let settling = take_page(&mut page, &asked, moved);
+        assert!(matches!(
+            settling.as_slice(),
+            [Effect::LoadPullRequestDetail { .. }]
+        ));
+        let view = drawn(&page);
+        assert!(view.files.notice.is_some_and(|n| n.contains("New commits")));
+        assert_eq!(
+            view.files.more.map(|more| more.count_label).as_deref(),
+            Some("100 of 250 files")
+        );
+        assert!(
+            page.files
+                .list()
+                .iter()
+                .all(|file| file.hash == file.file.viewed_hash(Some("b")))
+        );
+        assert!(take_detail_at(&mut page, "b").is_empty());
+
+        // The reverse: the details moved first, so the files are read again.
+        let asked = take_detail_at(&mut page, "c");
+        assert!(matches!(
+            asked.as_slice(),
+            [Effect::LoadPullRequestFiles { cursor: None, .. }]
+        ));
+        // A forge whose two answers never agree is not asked for ever.
+        let mut rounds = 0;
+        let mut asked = asked;
+        while !asked.is_empty() {
+            rounds += 1;
+            assert!(rounds < 10);
+            asked = match asked.as_slice() {
+                [Effect::LoadPullRequestFiles { .. }] => {
+                    take_page(&mut page, &asked, files_page("b", 0, 100))
+                }
+                _ => take_detail_at(&mut page, "c"),
+            };
+        }
+    }
+
+    #[test]
+    fn a_refresh_keeps_the_pages_loaded_unless_the_files_changed() {
+        let mut page = first_of_many();
+        let asked = press_more(&mut page);
+        take_page(&mut page, &asked, files_page("a", 100, 200));
+        let asked = page.update(Event::Input(PullRequestInput::Refresh));
+        // Pressed meanwhile: it goes on once the first page is there.
+        assert!(press_more(&mut page).is_empty());
+        take_detail_at(&mut page, "a");
+        let more = take_page(&mut page, &asked, files_page("a", 0, 100));
+        assert_eq!(page.files.list().len(), 200);
+        assert!(matches!(
+            more.as_slice(),
+            [Effect::LoadPullRequestFiles { cursor: Some(at), .. }] if at == "200:a"
+        ));
+        take_page(&mut page, &more, files_page("a", 200, 250));
+
+        // A late answer to an old question is nobody's.
+        let asked = page.update(Event::Input(PullRequestInput::Refresh));
+        page.update(Event::Input(PullRequestInput::Refresh));
+        assert!(take_page(&mut page, &asked, files_page("z", 0, 100)).is_empty());
+        assert_eq!(page.files.list().len(), 250);
+    }
+
+    #[test]
+    fn a_file_without_a_patch_says_why_and_links_to_the_forge() {
+        let mut page = first_of_many();
+        let asked = page.update(Event::Input(PullRequestInput::Refresh));
+        let mut answer = files_page("a", 0, 100);
+        answer.files[0].patch = None;
+        answer.files[0].patch_omitted = Some("GitHub leaves it out".to_owned());
+        answer.files[0].url = Some("https://github.com/o/r/pull/7/files#diff-1".to_owned());
+        take_page(&mut page, &asked, answer);
+        let note = drawn(&page).files.file_note.expect("a note");
+        assert_eq!(note.text, "GitHub leaves it out.");
+        assert!(matches!(note.open, Some(Intent::OpenUrl { url }) if url.ends_with("#diff-1")));
+        page.update(Event::Input(PullRequestInput::Review {
+            input: ChangesInput::StepFile {
+                direction: StepDirection::Next,
+            },
+        }));
+        assert_eq!(drawn(&page).files.file_note, None);
+    }
+
+    #[test]
+    fn a_guide_loads_on_to_the_file_of_its_stop() {
+        let mut page = first_of_many();
+        let mut guide = guide_for(&page, "a");
+        guide.steps = vec![ot_client::domain::ReviewGuideStep {
+            path: "src/f230.rs".to_owned(),
+            hunk: 1,
+            why: "the end".to_owned(),
+            look_closely: None,
+        }];
+        page.guide = Some(guide);
+        let asked = page.update(Event::Input(PullRequestInput::FollowGuide));
+        let view = drawn(&page);
+        assert_eq!(selected(&view), None);
+        assert_eq!(view.files.waiting.as_deref(), Some("Loading src/f230.rs…"));
+        let asked = take_page(&mut page, &asked, files_page("a", 100, 200));
+        assert!(take_page(&mut page, &asked, files_page("a", 200, 250)).is_empty());
+        let view = drawn(&page);
+        assert_eq!(selected(&view), Some("src/f230.rs"));
+        assert_eq!(view.files.waiting, None);
+    }
+
+    #[test]
+    fn the_device_keeps_the_first_page_and_says_so_offline() {
+        let mut page = first_of_many();
+        let asked = press_more(&mut page);
+        take_page(&mut page, &asked, files_page("a", 100, 200));
+        page.remember();
+        let (repository_id, number) = page.target.expect("target");
+        let saved = page.saved();
+        assert_eq!(saved[0].detail.files.len(), 100);
+        let mut next = PullRequestPage::new();
+        next.restore(saved, Vec::new());
+        next.set_online(false);
+        next.update(Event::Opened {
+            repository_id,
+            number,
+        });
+        let view = drawn(&next);
+        assert_eq!(files_tab(&view), Some(250));
+        let more = view.files.more.expect("more");
+        assert_eq!(more.button_label, None);
+        assert!(
+            more.note
+                .is_some_and(|note| note.contains("saved on this device"))
+        );
+    }
+
+    #[test]
+    fn files_go_through_the_linked_machine_the_page_goes_through() {
+        let mut page = opened();
+        let asked = page.update(Event::LoadedVia {
+            generation: page.generation,
+            machine: "studio".to_owned(),
+            detail: Box::new(PullRequestDetail {
+                files: Vec::new(),
+                changed_files: Some(250),
+                ..detail()
+            }),
+            capabilities: Some(Box::new(all_supported())),
+        });
+        assert!(matches!(
+            asked.as_slice(),
+            [Effect::LoadPullRequestFiles { via: Some(machine), cursor: None, .. }]
+                if machine == "studio"
+        ));
+        take_page(&mut page, &asked, files_page("a", 0, 100));
+        assert!(matches!(
+            press_more(&mut page).as_slice(),
+            [Effect::LoadPullRequestFiles { via: Some(machine), .. }] if machine == "studio"
+        ));
+    }
+
+    /// A page of hundreds of files is drawn at every key press.
+    #[test]
+    fn drawing_a_thousand_files_is_quick() {
+        let mut page = first_of_many();
+        let asked = page.update(Event::Input(PullRequestInput::Refresh));
+        let mut all = files_page("a", 0, 1000);
+        all.next = None;
+        for file in &mut all.files {
+            file.patch = Some(format!(
+                "@@ -1,300 +1,300 @@\n{}",
+                "+line\n-line\n".repeat(300)
+            ));
+        }
+        take_page(&mut page, &asked, all);
+        let started = std::time::Instant::now();
+        for _ in 0..10 {
+            assert!(drawn(&page).files.review.is_some());
+        }
+        // Milliseconds each; reading the patches again would be seconds.
+        let took = started.elapsed();
+        assert!(took < std::time::Duration::from_secs(2), "{took:?}");
     }
 }

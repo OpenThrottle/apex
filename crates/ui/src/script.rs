@@ -18,7 +18,9 @@ use std::time::{Duration, Instant};
 use dioxus::prelude::*;
 use ot_app_core::AppView;
 use ot_app_core::driver::Controller;
-use ot_app_core::script::{Edge, Field, Gesture, Next, PageStep, Script, ThemeImageCheck};
+use ot_app_core::script::{
+    AskCheck, Edge, Field, Gesture, Next, PageStep, Script, ThemeImageCheck,
+};
 use tokio::sync::{Notify, mpsc, oneshot};
 
 use crate::app_windows::AppWindow;
@@ -109,6 +111,169 @@ for (const n of el.querySelectorAll('button, input, select, textarea, a[href], l
 }
 if (problems.length) { dioxus.send(problems.length + ' problems: ' + problems.slice(0, 25).join('; ')); return; }
 "#;
+
+/// `fitstall`'s check: every control in the element takes a press over a height of 44px (less the
+/// rounding of its two ends), so no neighbour's area lies over its own.
+const FITS_TALL: &str = r#"
+const problems = [];
+const name = (n) => (n.getAttribute('aria-label') || n.textContent.trim() || n.className || n.tagName).slice(0, 40);
+let seen = 0;
+for (const n of el.querySelectorAll('button, input')) {
+  if (!n.getClientRects().length || getComputedStyle(n).visibility === 'hidden' || n.disabled || n.matches('.wtab-probes *')) continue;
+  seen += 1;
+  n.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+  const b = n.getBoundingClientRect();
+  const [x, y] = [b.left + b.width / 2, b.top + b.height / 2];
+  const reach = (step) => {
+    let far = 0;
+    while (far < 60) {
+      const at = y + far + step;
+      if (Math.abs(at - y) > 60) break;
+      const hit = document.elementFromPoint(x, at);
+      if (!hit || !(n.contains(hit) || hit.closest('label')?.contains(n))) break;
+      far += step;
+    }
+    return Math.abs(far);
+  };
+  const [up, down] = [reach(-0.5), reach(0.5)];
+  if (up + down < 43) problems.push(`${name(n)}, drawn ${b.height.toFixed(1)} tall, takes a press ${up} above and ${down} below its middle`);
+}
+if (!seen) problems.push('no control in it');
+if (problems.length) { dioxus.send(problems.length + ' problems: ' + problems.slice(0, 25).join('; ')); return; }
+"#;
+
+/// `fitswide`'s check: nothing in the element is past its sides or cut off, but for what scrolls in
+/// a box of its own, ends in an ellipsis or is only for a screen reader.
+const FITS_WIDE: &str = r#"
+const problems = [];
+const name = (n) => (n.getAttribute('aria-label') || n.textContent.trim() || n.className || n.tagName).slice(0, 40);
+const sides = el.getBoundingClientRect();
+if (el.scrollWidth > el.clientWidth + 1) problems.push(`it scrolls sideways: ${el.scrollWidth} in ${el.clientWidth}`);
+const look = (n) => {
+  for (const child of n.children) {
+    const b = child.getBoundingClientRect();
+    const style = getComputedStyle(child);
+    if (!b.width || !b.height || style.visibility === 'hidden' || child.matches('.visually-hidden')) continue;
+    if (b.left < sides.left - 1 || b.right > sides.right + 1) problems.push(`${name(child)} is at ${Math.round(b.left)} to ${Math.round(b.right)}, outside ${Math.round(sides.left)} to ${Math.round(sides.right)}`);
+    if (style.overflowX === 'auto' || style.overflowX === 'scroll' || child.matches('input, textarea, select, svg')) continue;
+    if (style.overflowX !== 'visible') {
+      if (style.textOverflow !== 'ellipsis' && child.scrollWidth > child.clientWidth + 1) problems.push(`${name(child)} is cut off: ${child.scrollWidth} in ${child.clientWidth}`);
+      continue;
+    }
+    look(child);
+  }
+};
+look(el);
+if (problems.length) { dioxus.send(problems.length + ' problems: ' + problems.slice(0, 25).join('; ')); return; }
+"#;
+
+/// `toolrows`'s check, for `el` the steps of an open activity line.
+const TOOL_ROWS: &str = r#"
+const problems = [];
+const cut = (n) => n && n.scrollWidth > n.clientWidth;
+const starts = new Set();
+let tools = 0;
+for (const row of el.querySelectorAll('.act-row')) {
+  const [kind, tool, name, server, target] = ['.act-kind', '.act-tool', '.act-tool-name', '.act-tool-server', '.act-target'].map((s) => row.querySelector(s));
+  const told = row.textContent.trim().slice(0, 40);
+  if (cut(kind)) problems.push(`${told}: its kind is ${kind.scrollWidth} wide in ${kind.clientWidth}`);
+  starts.add(Math.round((tool ?? target).getBoundingClientRect().left));
+  const columns = [...row.children].flatMap((n) => n.matches('.act-what') ? [...n.children] : [n]).filter((n) => n.getBoundingClientRect().width > 0);
+  for (const [i, n] of columns.entries()) {
+    const a = n.getBoundingClientRect();
+    for (const other of columns.slice(i + 1)) {
+      const b = other.getBoundingClientRect();
+      const [wide, tall] = [Math.min(a.right, b.right) - Math.max(a.left, b.left), Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top)];
+      if (wide > 0.5 && tall > 1) problems.push(`${told}: ${n.className} and ${other.className} overlap by ${wide.toFixed(1)} x ${tall.toFixed(1)}`);
+    }
+  }
+  if (row.scrollWidth > row.clientWidth) problems.push(`${told}: ${row.scrollWidth} wide in ${row.clientWidth}`);
+  if (!tool) continue;
+  tools += 1;
+  if (getComputedStyle(name).textOverflow !== 'ellipsis') problems.push(`${told}: its name is cut with no ellipsis`);
+  const beside = server && server.getBoundingClientRect().top < name.getBoundingClientRect().bottom - 1;
+  if (beside && cut(server) && server.clientWidth < 20) problems.push(`${told}: its server is cut to ${server.clientWidth}, with no room for an ellipsis`);
+  if (cut(name) && beside) problems.push(`${told}: its name is cut and its server still takes ${server.clientWidth}`);
+  if ((cut(name) || cut(server)) && target.clientWidth > 1) problems.push(`${told}: its name or server is cut and its argument still takes ${target.clientWidth}`);
+}
+if (!tools) problems.push('no tool row in it');
+if (starts.size > 1) problems.push(`the second column starts at ${[...starts].join(', ')}`);
+if (problems.length) { dioxus.send(problems.length + ' problems: ' + problems.slice(0, 25).join('; ')); return; }
+"#;
+
+/// `popoverfits`'s and `modelpanel`'s check, after `want`, `{ side, layout, rows }`.
+const FITS_POPOVER: &str = r#"
+const problems = [];
+const box = el.getBoundingClientRect();
+const told = `${el.dataset.side} ${el.dataset.layout ?? ''} ${Math.round(box.width)}x${Math.round(box.height)} at ${Math.round(box.left)},${Math.round(box.top)} in ${innerWidth}x${innerHeight}`;
+if (want.side && el.dataset.side !== want.side) problems.push(`it opened ${el.dataset.side}`);
+if (want.layout && el.dataset.layout !== want.layout) problems.push(`its layout is ${el.dataset.layout}`);
+const floor = window.__otViewport ? window.__otViewport.height : innerHeight;
+if (box.left < -1 || box.top < -1 || box.right > innerWidth + 1 || box.bottom > floor + 1) problems.push('it leaves the window');
+if (!el.dataset.side || getComputedStyle(el).overflowY === 'visible') problems.push('it does not hold its content');
+if (el.scrollWidth > el.clientWidth + 1) problems.push(`it scrolls sideways: ${el.scrollWidth} in ${el.clientWidth}`);
+if (want.layout && want.layout !== 'tight' && el.scrollHeight > el.clientHeight + 1) problems.push(`it scrolls: ${el.scrollHeight} in ${el.clientHeight}`);
+for (const [x, y] of [[box.left + 12, box.top + 12], [box.right - 12, box.top + 12], [box.left + 12, box.bottom - 12], [box.right - 12, box.bottom - 12]]) {
+  if (!el.contains(document.elementFromPoint(x, y))) problems.push(`${Math.round(x)},${Math.round(y)} of it is covered or cut off`);
+}
+const list = el.querySelector('.model-list')?.getBoundingClientRect();
+const rows = list ? [...el.querySelectorAll('.model-list .popover-row')].filter((row) => {
+  const r = row.getBoundingClientRect();
+  return r.top >= Math.max(list.top, box.top) - 1 && r.bottom <= Math.min(list.bottom, box.bottom) + 1;
+}).length : 0;
+if (rows < want.rows) problems.push(`${rows} models are in view`);
+if (problems.length) { dioxus.send(problems.join('; ') + ': ' + told); return; }
+"#;
+
+/// What `askcard`'s checks measure, for `el` the thread: its pending cards, and how much of each is in view.
+const ASK_CARDS: &str = r"
+const cards = [...el.querySelectorAll('.asks .perm-card')];
+const newest = cards[cards.length - 1];
+const box = el.getBoundingClientRect();
+const inView = (n) => { const b = n.getBoundingClientRect(); return Math.min(b.bottom, box.bottom) - Math.max(b.top, box.top); };
+const back = document.querySelector('.status-strip-show');
+const offered = !!back && back.getClientRects().length > 0;
+const told = () => `${cards.map((n) => Math.round(inView(n)) + ' of ' + n.offsetHeight).join(', ')} px in view, the thread at ${Math.round(el.scrollTop)} of ${el.scrollHeight - el.clientHeight}, Show request ${offered ? '' : 'not '}displayed`;
+const fail = (why) => dioxus.send(why + ': ' + told());
+";
+
+/// The script of one `askcard` step (see [`AskCheck`]).
+fn ask_step(check: AskCheck) -> String {
+    let act = match check {
+        AskCheck::Scroll { up } => {
+            return format!(
+                "el.scrollTop = -{up};
+                 const line = el.getBoundingClientRect().top + 60;
+                 const read = [...el.querySelectorAll('.turn p, .turn li, .asks .choice-row, .asks .perm-title')].find((n) => n.getBoundingClientRect().top >= line);
+                 window.otRead = read && {{ el: read, top: read.getBoundingClientRect().top }};"
+            );
+        }
+        AskCheck::Key(key) => {
+            return format!(
+                "document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {{ bubbles: true, cancelable: true, key: '{key}', code: '{key}' }}));"
+            );
+        }
+        AskCheck::Still => {
+            "const now = window.otRead?.el.getBoundingClientRect().top;
+             if (!cards.length || !(Math.abs(now - window.otRead.top) <= 1)) { fail(`it moved from ${window.otRead?.top} to ${now}`); return; }"
+        }
+        AskCheck::Shown => {
+            "const end = newest?.getBoundingClientRect().bottom;
+             if (!newest || inView(newest) < Math.min(newest.offsetHeight, box.height / 2) || end > box.bottom + 1 || offered !== cards.some((n) => inView(n) < 24)) { fail('the newest card is not shown'); return; }"
+        }
+        AskCheck::Away => {
+            "if (!newest || cards.some((n) => inView(n) >= 24) || !offered) { fail('a card is in view or nothing leads back'); return; }"
+        }
+        AskCheck::Whole => {
+            "const scrolls = [...el.querySelectorAll('.asks, .asks *')].filter((n) => n.scrollHeight > n.clientHeight + 1 && /auto|scroll|hidden/.test(getComputedStyle(n).overflowY) && !n.matches('input, svg, .visually-hidden'));
+             if (!newest || scrolls.length) { fail('scrolls by itself: ' + scrolls.map((n) => n.className).join(', ')); return; }"
+        }
+        AskCheck::Focused => {
+            "if (!newest || document.activeElement !== newest || inView(newest) < 24 || newest.querySelector('.choice-row.off, .secret-decline:disabled')) { fail('the newest card has not the keyboard in view or takes no answer, ' + document.activeElement?.className + ' has it'); return; }"
+        }
+    };
+    format!("{ASK_CARDS}{act}")
+}
 
 /// The exit status of a failed script.
 const FAILED: i32 = 3;
@@ -513,6 +678,19 @@ fn page_code(step: &PageStep) -> String {
                 ),
                 Gesture::RemoteBlocked => REMOTE_BLOCKED,
                 Gesture::FitsTouch => FITS_TOUCH,
+                Gesture::Ask(check) => &ask_step(*check),
+                Gesture::FitsTall => FITS_TALL,
+                Gesture::FitsWide => FITS_WIDE,
+                Gesture::ToolRows => TOOL_ROWS,
+                Gesture::FitsPopover { side, layout, rows } => &format!(
+                    "const want = {};\n{FITS_POPOVER}",
+                    serde_json::json!({ "side": side, "layout": layout, "rows": rows })
+                ),
+                Gesture::PopoverScreen { touch, keyboard } => &format!(
+                    "window.__otTouch = {touch}; \
+                     window.__otViewport = {keyboard} ? {{ offsetLeft: 0, offsetTop: 0, width: innerWidth, height: innerHeight - {keyboard} }} : undefined; \
+                     window.__otPlaceAll?.();"
+                ),
                 Gesture::InsertText { text } => &format!(
                     "el.focus(); el.select(); document.execCommand('insertText', false, {});",
                     serde_json::to_string(text).unwrap_or_else(|_| "''".to_owned())
@@ -712,6 +890,19 @@ fn page_code(step: &PageStep) -> String {
                      for (let n = el; n && n.nodeType === 1; n = n.parentElement) entered.unshift(n);
                      for (const n of entered) n.dispatchEvent(new MouseEvent('mouseenter', { ...at, bubbles: false }));"
                 }
+                Gesture::Sweep { from, to } => &format!(
+                    "const move = (x) => el.dispatchEvent(new PointerEvent('pointermove', {{ ...at, pointerId: 1, pointerType: 'mouse', clientX: r.left + r.width * x / 100 }})); \
+                     for (let n = 0; n <= 40; n++) {{ \
+                       move({from} + ({to} - {from}) * n / 40); \
+                       await new Promise((resolve) => setTimeout(resolve, 60)); \
+                     }}"
+                ),
+                Gesture::Leave => {
+                    "el.dispatchEvent(new PointerEvent('pointerleave', { ...at, bubbles: false, pointerId: 1, pointerType: 'mouse' }));"
+                }
+                Gesture::Key(key) => &format!(
+                    "el.focus(); el.dispatchEvent(new KeyboardEvent('keydown', {{ bubbles: true, cancelable: true, key: '{key}', code: '{key}' }}));"
+                ),
                 Gesture::SelectRightClick => {
                     "window.getSelection().selectAllChildren(el);
                      const line = window.getSelection().getRangeAt(0).getClientRects()[0] || r;

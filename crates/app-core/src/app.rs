@@ -4066,6 +4066,19 @@ impl App {
                 self.usage_consent_event(event)
             }
             Event::Settings(event) => {
+                // The people and labels the issue pickers hold are of the tracker and login that
+                // were set.
+                if matches!(
+                    &event,
+                    settings::Event::Issues(
+                        crate::issue_settings::Event::Written { .. }
+                            | crate::issue_settings::Event::CredentialChanged { .. }
+                    ) | settings::Event::SourceControl(
+                        crate::source_control::Event::Written { .. }
+                    ) | settings::Event::Inspector(crate::setting_inspector::Event::Cleared { .. })
+                ) {
+                    self.issues.forget_candidates();
+                }
                 // Approving a repository's create command and setup list (whichever it has)
                 // settles the thread's prompt for it.
                 let approval = match &event {
@@ -5076,6 +5089,9 @@ impl App {
                 self.pull_requests
                     .update(pull_requests_page::Event::Refresh),
             );
+        }
+        if matches!(self.tab.stack.last(), Some(Route::PullRequest { .. })) {
+            effects.extend(self.pull_request.reconnected());
         }
         if in_stack(&self.tab.stack, |route| *route == Route::Usage) {
             effects.extend(self.read_usage(usage::Event::Refresh));

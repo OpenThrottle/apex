@@ -22,6 +22,7 @@ use serde_json::Value;
 
 use super::{SUMMARY_MAX, ToolCallView, ToolCategory, drawer};
 use crate::common::{Tone, clip};
+use crate::tool_name::ToolName;
 
 /// From how many steps an open line shows its filter row.
 pub const FILTER_MIN_STEPS: usize = 6;
@@ -175,7 +176,8 @@ pub struct ActivityFailureView {
 pub struct ActivityLiveView {
     /// "Reading".
     pub verb: String,
-    /// The step's one-line target.
+    /// The step's one-line target; for a tool of no known kind, its name in words and then its
+    /// argument: "Register plan run: apex".
     pub target: String,
     /// 1-based.
     pub step_number: u32,
@@ -214,8 +216,13 @@ pub struct ActivityStepView {
     /// Stable within the group: the tool call's id, or `thought-<event id>`.
     pub id: String,
     pub kind: ActivityKind,
-    /// "Read", "Run", "Thought".
+    /// "Read", "Run", "Thought"; "Tool" for one of no known kind, which [`Self::tool_name`] names.
     pub kind_label: String,
+    /// "Register plan run": the tool in words, only for a step of kind [`ActivityKind::Other`]. The
+    /// agent's own name is the detail's [`ToolCallView::name`].
+    pub tool_name: Option<String>,
+    /// "openthrottle": the MCP server of [`Self::tool_name`], drawn quieter beside it.
+    pub tool_server: Option<String>,
     /// One line: the path, command, query or URL, or the first line of the thought.
     pub target: String,
     /// "+3 -1", "passed", "2 failed", "5 hits".
@@ -430,15 +437,19 @@ pub(super) fn group(
         let elapsed_ms = (now_ms - source.at_ms).max(0);
         let step_number = u32::try_from(index + 1).unwrap_or(u32::MAX);
         let elapsed_label = duration(elapsed_ms);
+        let target = match &step.tool_name {
+            Some(name) if step.target.is_empty() => name.clone(),
+            Some(name) => format!("{name}: {}", step.target),
+            None => step.target.clone(),
+        };
         ActivityLiveView {
             line: format!(
-                "{} {} · step {step_number} · {elapsed_label}",
+                "{} {target} · step {step_number} · {elapsed_label}",
                 step.kind.live_verb(),
-                step.target
             )
             .replace("  ", " "),
             verb: step.kind.live_verb().to_owned(),
-            target: step.target.clone(),
+            target,
             step_number,
             step_count,
             elapsed_ms,
@@ -544,9 +555,12 @@ fn step_view(
         None if current => Some((now_ms - source.at_ms).max(0)),
         None => None,
     };
-    let kind_label = match &source.body {
-        StepBody::Tool { call, .. } if kind == ActivityKind::Other => call.name.clone(),
-        _ => kind.label().to_owned(),
+    let (tool_name, tool_server) = match &source.body {
+        StepBody::Tool { call, .. } if kind == ActivityKind::Other => {
+            let tool = ToolName::of(&call.name);
+            (Some(tool.name), tool.server)
+        }
+        _ => (None, None),
     };
     let (command, exit_code, output_note) = match &source.body {
         StepBody::Tool { call, input, .. } if kind == ActivityKind::Command => {
@@ -565,7 +579,9 @@ fn step_view(
         open: open.steps.contains(&(group_id.to_owned(), id.clone())),
         id,
         kind,
-        kind_label,
+        kind_label: kind.label().to_owned(),
+        tool_name,
+        tool_server,
         target,
         result_note,
         duration_ms,
@@ -1095,6 +1111,54 @@ mod tests {
         assert_eq!(live.verb, "Searching");
         assert_eq!(live.line, "Searching needle · step 2 · 12s");
         assert_eq!(g.steps[1].tone, Tone::Active);
+    }
+
+    #[test]
+    fn a_tool_step_is_named_in_words_and_keeps_its_raw_name_in_the_detail() {
+        let raw = "mcp__openthrottle__register_plan_run";
+        let input = json!({"planId": "01a2d481"});
+        let g = build(
+            vec![
+                step(
+                    1,
+                    0,
+                    Some(5),
+                    call("a", "Read", &json!({"file_path": "a"}), Some("x"), false),
+                ),
+                step(
+                    2,
+                    5,
+                    Some(9),
+                    call("b", "spawn_agent", &json!({}), Some("x"), false),
+                ),
+                step(3, 9, None, call("c", raw, &input, None, false)),
+            ],
+            true,
+            1_000,
+        );
+        let [read, spawn, run] = g.steps.as_slice() else {
+            panic!("three steps: {:?}", g.steps);
+        };
+        assert_eq!((read.kind_label.as_str(), &read.tool_name), ("Read", &None));
+        assert_eq!(spawn.tool_name.as_deref(), Some("Spawn agent"));
+        assert_eq!(spawn.tool_server, None);
+        assert_eq!(run.kind_label, "Tool");
+        assert_eq!(run.tool_name.as_deref(), Some("Register plan run"));
+        assert_eq!(run.tool_server.as_deref(), Some("openthrottle"));
+        assert_eq!(run.target, "01a2d481");
+        assert!(matches!(&run.detail, ActivityDetailView::Tool { call } if call.name == raw));
+        let live = g.live.expect("live");
+        assert_eq!(
+            live.line,
+            "Using Register plan run: 01a2d481 · step 3 · <1s"
+        );
+
+        let bare = build(
+            vec![step(1, 0, None, call("a", raw, &json!({}), None, false))],
+            true,
+            1_000,
+        );
+        assert_eq!(bare.live.expect("live").target, "Register plan run");
     }
 
     #[test]

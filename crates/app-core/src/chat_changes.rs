@@ -28,7 +28,7 @@ use crate::changes_find::{ChangesFind, FindMatch, FindSpan};
 use crate::chat_files::{self, ChatFilesModel, FilesInput, FilesRoot, FilesView};
 use crate::context_chips::ReviewNote;
 use crate::diff_options::DiffOptions;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use ot_client::domain::{ChatId, CheckoutId, RepositoryId};
 use ot_client::{
@@ -786,12 +786,14 @@ pub struct ChangesReviewView {
 /// indices into `paths` in their order.
 fn by_directory(paths: &[&str]) -> Vec<(String, Vec<usize>)> {
     let mut dirs: Vec<(String, Vec<usize>)> = Vec::new();
+    let mut place: HashMap<&str, usize> = HashMap::new();
     for (index, path) in paths.iter().enumerate() {
         let dir = path.rsplit_once('/').map_or("", |(dir, _)| dir);
-        match dirs.iter_mut().find(|(name, _)| name == dir) {
-            Some((_, files)) => files.push(index),
-            None => dirs.push((dir.to_owned(), vec![index])),
-        }
+        let at = *place.entry(dir).or_insert_with(|| {
+            dirs.push((dir.to_owned(), Vec::new()));
+            dirs.len() - 1
+        });
+        dirs[at].1.push(index);
     }
     dirs
 }
@@ -799,7 +801,12 @@ fn by_directory(paths: &[&str]) -> Vec<(String, Vec<usize>)> {
 /// The paths of `files` in the order a review lists them: directory by directory.
 pub(crate) fn review_paths(files: &[FileDiff]) -> Vec<String> {
     let paths: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
-    by_directory(&paths)
+    review_order(&paths)
+}
+
+/// `paths` in the order a review lists them.
+pub(crate) fn review_order(paths: &[&str]) -> Vec<String> {
+    by_directory(paths)
         .into_iter()
         .flat_map(|(_, files)| files)
         .map(|i| paths[i].to_owned())

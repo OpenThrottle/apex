@@ -9,9 +9,9 @@ use std::sync::Arc;
 
 use ot_client::OtApiClient;
 use ot_client::domain::{
-    ChatId, CheckoutId, MergeMethod, MergeRequest, PullRequestFilter, PullRequestStateFilter,
-    PullRequestWrite, RepositoryId, ReviewLineComment, ReviewLineSide, ReviewSubmission,
-    ReviewVerdict,
+    ChatId, CheckoutId, MergeMethod, MergeRequest, MissingPullRequestPart, PullRequestFilter,
+    PullRequestPart, PullRequestStateFilter, PullRequestWrite, RepositoryId, ReviewLineComment,
+    ReviewLineSide, ReviewSubmission, ReviewVerdict,
 };
 use rmcp::schemars::{self, JsonSchema};
 use serde::Deserialize;
@@ -46,14 +46,19 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             "Read one pull request: branches and head sha, description, mergeability and allowed \
              merge methods, reviewers and their verdicts, labels, checks, commits and the list of \
              changed files (path and line counts; no patches, see get_pull_request_diff) and what \
-             the forge can do to it. Number is the forge's number; repositoryId comes from \
-             list_pull_requests.",
+             the forge can do to it. `missing` names each part the forge did not give, with the \
+             reason: that part is unknown, not empty and not passed. `filesLeftOut` says why `files` \
+             is not every file (1000 are read at most; `changedFiles` is how many there are). Number \
+             is the forge's number; repositoryId comes from list_pull_requests.",
             get_pull_request,
         ),
         tool::<Diff, _, _>(
             "get_pull_request_diff",
             "Read a pull request's diff: each changed file with its unified patch (a forge that \
-             gives none, such as Azure DevOps, leaves `patch` out). Pass `path` for one file. Line \
+             gives none, such as Azure DevOps, leaves `patch` out). When the diff could not be \
+             read, `diffMissing` says why: the change is not empty. A file with `patchOmitted` \
+             changed, and the forge gives no patch for it (binary, too large). `filesLeftOut` says \
+             why `files` is not every file (1000 are read at most). Pass `path` for one file. Line \
              numbers for review comments are those of the patch's hunk headers: `right` is the new \
              file, `left` the old.",
             get_pull_request_diff,
@@ -62,7 +67,8 @@ pub(crate) fn tools() -> Vec<ToolDef> {
             "get_pull_request_threads",
             "Read a pull request's review threads (each with its file, line, resolved flag and \
              comments, and the `id` comment_on_pull_request takes as threadId) and its conversation \
-             comments. `reviewThreads` is null when the forge cannot list them.",
+             comments. `reviewThreads` is null when the forge cannot list them; `missing` says \
+             which of the two could not be read this time, and why.",
             get_pull_request_threads,
         ),
         tool::<Open, _, _>(
@@ -326,7 +332,9 @@ async fn list_pull_requests(shared: Arc<Shared>, args: List) -> ToolResult {
 async fn get_pull_request(shared: Arc<Shared>, args: Target) -> ToolResult {
     let repository_id = repository(&args.repository_id)?;
     let client = shared.client().await?;
-    let detail = client.pull_requests_get(repository_id, args.number).await?;
+    let detail = client
+        .pull_requests_get(repository_id, args.number, None)
+        .await?;
     let capabilities = client.pull_requests_capabilities(repository_id).await?;
     let mut data = to_json(&detail)?;
     if let Some(object) = data.as_object_mut() {
@@ -343,7 +351,7 @@ async fn get_pull_request(shared: Arc<Shared>, args: Target) -> ToolResult {
         object.insert("capabilities".to_owned(), to_json(&capabilities)?);
         object.insert("repositoryId".to_owned(), json!(repository_id));
     }
-    let text = format!(
+    let mut text = format!(
         "#{} {} [{:?}]{}\n{}",
         detail.number,
         detail.title,
@@ -355,7 +363,22 @@ async fn get_pull_request(shared: Arc<Shared>, args: Target) -> ToolResult {
             .unwrap_or_default(),
         detail.url
     );
+    for missing in &detail.missing {
+        text.push_str(&format!("\n{}", unread(missing)));
+    }
+    if let Some(why) = &detail.files_left_out {
+        text.push_str(&format!("\n! not every file is listed: {why}"));
+    }
     Ok(Outcome::new(text, data))
+}
+
+/// "! the checks could not be read: GitHub did not send the checks".
+fn unread(missing: &MissingPullRequestPart) -> String {
+    format!(
+        "! {} could not be read: {}",
+        missing.part.label(),
+        missing.reason
+    )
 }
 
 async fn get_pull_request_diff(shared: Arc<Shared>, args: Diff) -> ToolResult {
@@ -363,7 +386,7 @@ async fn get_pull_request_diff(shared: Arc<Shared>, args: Diff) -> ToolResult {
     let detail = shared
         .client()
         .await?
-        .pull_requests_get(repository_id, args.number)
+        .pull_requests_get(repository_id, args.number, None)
         .await?;
     let files: Vec<_> = detail
         .files
@@ -373,31 +396,59 @@ async fn get_pull_request_diff(shared: Arc<Shared>, args: Diff) -> ToolResult {
     if let Some(path) = &args.path
         && files.is_empty()
     {
-        return Err(ToolError::new(format!(
-            "#{} changes no file {path}",
-            args.number
-        )));
+        if let Some(why) = detail.missing_reason(PullRequestPart::Files) {
+            return Err(ToolError::new(format!(
+                "which files #{} changes could not be read: {why}",
+                args.number
+            )));
+        }
+        return Err(ToolError::new(match &detail.files_left_out {
+            Some(why) => format!(
+                "{path} is not among the files read of #{}, and not every file was read: {why}",
+                args.number
+            ),
+            None => format!("#{} changes no file {path}", args.number),
+        }));
     }
+    let diff_missing = detail.diff_missing();
     let text = files
         .iter()
         .map(|file| match &file.patch {
             Some(patch) => format!("--- {}\n{patch}", file.path),
-            None => format!("--- {} (no patch from this forge)", file.path),
+            None if diff_missing.is_some() => format!("--- {} (patch not read)", file.path),
+            None => match &file.patch_omitted {
+                Some(why) => format!("--- {} (no patch: {why})", file.path),
+                None => format!("--- {} (no patch from this forge)", file.path),
+            },
         })
         .collect::<Vec<_>>()
         .join("\n");
-    Ok(Outcome::new(
-        if text.is_empty() {
-            "No changed files.".to_owned()
-        } else {
-            text
-        },
-        json!({
-            "number": args.number,
-            "head": detail.head,
-            "files": to_json(&files)?,
-        }),
-    ))
+    let text = match diff_missing {
+        Some(why) => format!("The diff could not be read: {why}. It is not empty.\n{text}"),
+        None if text.is_empty() => "No changed files.".to_owned(),
+        None => text,
+    };
+    // One file asked for and found is all there is to say of it.
+    let left_out = detail
+        .files_left_out
+        .as_ref()
+        .filter(|_| args.path.is_none());
+    let text = match left_out {
+        Some(why) => format!("Not every file is here: {why}.\n{text}"),
+        None => text,
+    };
+    let mut data = json!({
+        "number": args.number,
+        "head": detail.head,
+        "files": to_json(&files)?,
+    });
+    if let Some(why) = diff_missing {
+        data["diffMissing"] = json!(why);
+    }
+    if let Some(why) = left_out {
+        data["filesLeftOut"] = json!(why);
+    }
+    Ok(Outcome::new(text, data))
 }
 
 async fn get_pull_request_threads(shared: Arc<Shared>, args: Target) -> ToolResult {
@@ -405,7 +456,7 @@ async fn get_pull_request_threads(shared: Arc<Shared>, args: Target) -> ToolResu
     let detail = shared
         .client()
         .await?
-        .pull_requests_get(repository_id, args.number)
+        .pull_requests_get(repository_id, args.number, Some(false))
         .await?;
     let open = detail.review_threads.as_ref().map_or(0, |threads| {
         threads
@@ -413,25 +464,39 @@ async fn get_pull_request_threads(shared: Arc<Shared>, args: Target) -> ToolResu
             .filter(|thread| thread.resolved != Some(true))
             .count()
     });
-    let text = match &detail.review_threads {
-        Some(threads) => format!(
-            "{} review threads ({open} unresolved), {} conversation comments.",
-            threads.len(),
-            detail.comments.len()
-        ),
-        None => format!(
-            "This forge cannot list review threads. {} conversation comments.",
-            detail.comments.len()
-        ),
-    };
-    Ok(Outcome::new(
-        text,
-        json!({
-            "number": args.number,
-            "reviewThreads": to_json(&detail.review_threads)?,
-            "comments": to_json(&detail.comments)?,
-        }),
-    ))
+    let missing: Vec<&MissingPullRequestPart> = detail
+        .missing
+        .iter()
+        .filter(|missing| {
+            matches!(
+                missing.part,
+                PullRequestPart::ReviewThreads | PullRequestPart::Comments
+            )
+        })
+        .collect();
+    let is_missing = |part| missing.iter().any(|missing| missing.part == part);
+    let mut lines = Vec::new();
+    match &detail.review_threads {
+        Some(threads) => lines.push(format!(
+            "{} review threads ({open} unresolved).",
+            threads.len()
+        )),
+        None if is_missing(PullRequestPart::ReviewThreads) => {}
+        None => lines.push("This forge cannot list review threads.".to_owned()),
+    }
+    if !is_missing(PullRequestPart::Comments) {
+        lines.push(format!("{} conversation comments.", detail.comments.len()));
+    }
+    lines.extend(missing.iter().map(|missing| unread(missing)));
+    let mut data = json!({
+        "number": args.number,
+        "reviewThreads": to_json(&detail.review_threads)?,
+        "comments": to_json(&detail.comments)?,
+    });
+    if !missing.is_empty() {
+        data["missing"] = to_json(&missing)?;
+    }
+    Ok(Outcome::new(lines.join("\n"), data))
 }
 
 async fn open_pull_request(shared: Arc<Shared>, args: Open) -> ToolResult {

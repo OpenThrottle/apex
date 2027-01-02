@@ -28,9 +28,6 @@ use ot_domain::RepositoryId;
 /// A cache no new worktree was filled from for this long is removed by cleanup.
 pub const WORKTREE_CACHE_UNUSED: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
-/// The size walk stops here, as the other sizes otd reads do.
-const MEASURE_MAX_ENTRIES: u64 = 2_000_000;
-
 const STATE: &str = "state.json";
 
 #[cfg(target_os = "macos")]
@@ -66,32 +63,6 @@ fn is_unused(cache: &Path, now: SystemTime) -> bool {
         now.duration_since(at)
             .is_ok_and(|age| age > WORKTREE_CACHE_UNUSED)
     })
-}
-
-/// The size of the files of every cache under `root`, disk blocks a worktree still shares with its
-/// cache included. It blocks, and gives up counting after two million files.
-#[must_use]
-pub fn worktree_caches_size(root: &Path) -> u64 {
-    let (mut bytes, mut seen) = (0_u64, 0_u64);
-    let mut stack = vec![root.to_owned()];
-    while let Some(dir) = stack.pop() {
-        let Ok(read) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in read.flatten() {
-            seen += 1;
-            if seen > MEASURE_MAX_ENTRIES {
-                return bytes;
-            }
-            let Ok(meta) = entry.metadata() else { continue };
-            if meta.is_dir() {
-                stack.push(entry.path());
-            } else {
-                bytes += meta.len();
-            }
-        }
-    }
-    bytes
 }
 
 #[cfg(not(target_os = "macos"))]

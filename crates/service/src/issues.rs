@@ -2,11 +2,8 @@
 //! `issues.clearCredential`, kept in the secret store, never in the database) and Linear's team
 //! list for binding one to a repository.
 
-use std::any::Any;
-use std::collections::HashMap;
-use std::fmt;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use ot_agents::SecretError;
 use ot_api::domain::secret_reference::credential_hint;
@@ -15,18 +12,17 @@ use ot_api::domain::{
     IssueMilestone, IssuePriority, IssueStateReason, IssueSummary, IssueTrackerKind,
     IssueTransition, IssueType, IssueUser, JiraProject, LINKED_WORK_KEYS_MAX, LinearTeam,
     LinkedWork, NewIssue, PlanId, PlanIssueLink, RepositoryId, SettingKey, SettingsScope,
-    UnixMillis, issue_key_from_url, jira_site_host,
+    issue_key_from_url, jira_site_host,
 };
 use ot_api::{
     ApiError, IssueCredentialStatus, IssueCredentialUpdate, IssueList, IssuesStatus, Resolved,
     RpcResult,
 };
-use ot_issues::{
-    IssueError, IssueTracker, TrackerCredential, credential_ref, saved_exact_credential,
-};
+use ot_issues::{IssueError, TrackerCredential, credential_ref, saved_exact_credential};
 use tokio_util::sync::CancellationToken;
 
 use crate::Service;
+use crate::issue_candidates::CandidateList;
 use crate::rpc::store_error;
 use ot_store::{Refusal, StoreError};
 
@@ -45,76 +41,6 @@ fn issue_reference_key(reference: &str) -> RpcResult<String> {
 
 fn invalid<T>(why: impl Into<String>) -> RpcResult<T> {
     Err(ApiError::Invalid(why.into()).into())
-}
-
-/// How long a kept candidate list is served before the tracker is asked again (plan 389a511d).
-pub(crate) const CANDIDATE_TTL_MS: i64 = 5 * 60 * 1000;
-
-/// Which candidate list a cache entry holds.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum CandidateList {
-    Labels,
-    Users,
-    Milestones,
-    Types,
-    Priorities,
-}
-
-type CandidateKey = (RepositoryId, CandidateList);
-type Kept = (UnixMillis, Box<dyn Any + Send + Sync>);
-
-/// The lists the pickers offer (labels, assignable users, milestones, types), kept in memory per
-/// repository for [`CANDIDATE_TTL_MS`]. A tracker change on the repository, a new login and a
-/// label the cached list lacked all drop what is kept.
-#[derive(Default)]
-pub(crate) struct CandidateCache(Mutex<HashMap<CandidateKey, Kept>>);
-
-impl fmt::Debug for CandidateCache {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("CandidateCache").finish_non_exhaustive()
-    }
-}
-
-impl CandidateCache {
-    fn map(&self) -> std::sync::MutexGuard<'_, HashMap<CandidateKey, Kept>> {
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    fn fresh<T: Clone + 'static>(&self, key: CandidateKey, now: UnixMillis) -> Option<Vec<T>> {
-        let map = self.map();
-        let (at, list) = map.get(&key)?;
-        if now.0.saturating_sub(at.0) >= CANDIDATE_TTL_MS {
-            return None;
-        }
-        list.downcast_ref::<Vec<T>>().cloned()
-    }
-
-    fn keep<T: Clone + Send + Sync + 'static>(
-        &self,
-        key: CandidateKey,
-        now: UnixMillis,
-        list: &[T],
-    ) {
-        self.map().insert(key, (now, Box::new(list.to_vec())));
-    }
-
-    /// Forget what is kept for `repository_id`, or for every repository.
-    pub(crate) fn drop_repository(&self, repository_id: Option<RepositoryId>) {
-        self.map()
-            .retain(|(repository, _), _| repository_id.is_some_and(|id| id != *repository));
-    }
-
-    fn drop_list(&self, key: CandidateKey) {
-        self.map().remove(&key);
-    }
-
-    /// The kept labels' names, if the list is fresh.
-    fn label_names(&self, repository_id: RepositoryId, now: UnixMillis) -> Option<Vec<String>> {
-        self.fresh::<IssueLabel>((repository_id, CandidateList::Labels), now)
-            .map(|labels| labels.into_iter().map(|label| label.name).collect())
-    }
 }
 
 fn secret_error(err: SecretError) -> jsonrpsee::types::ErrorObjectOwned {
@@ -145,7 +71,7 @@ impl Service {
     /// A saved setting that decides which tracker a repository's issues live in changed: what was
     /// kept for it (or, for a project or the global row, for every repository) is the old
     /// tracker's.
-    pub(crate) fn drop_issue_candidates_for(&self, scope: SettingsScope, key: SettingKey) {
+    pub(crate) async fn drop_issue_candidates_for(&self, scope: SettingsScope, key: SettingKey) {
         if matches!(
             key,
             SettingKey::IssuesTracker
@@ -153,10 +79,11 @@ impl Service {
                 | SettingKey::IssuesJiraSite
                 | SettingKey::IssuesJiraProject
         ) {
-            self.issue_candidates.drop_repository(match scope {
+            self.forget_issue_candidates(match scope {
                 SettingsScope::Global | SettingsScope::Project(_) => None,
                 SettingsScope::Repository(id) => Some(id),
-            });
+            })
+            .await;
         }
     }
 
@@ -348,7 +275,7 @@ impl Service {
         self.tracker_secrets()
             .put(&reference, &login.to_secret().map_err(secret_error)?)
             .map_err(secret_error)?;
-        self.issue_candidates.drop_repository(repository_id);
+        self.forget_issue_candidates(repository_id).await;
         self.credential_status(kind, &site, repository_id)
     }
 
@@ -366,7 +293,7 @@ impl Service {
                 .delete(&reference)
                 .map_err(secret_error)?;
         }
-        self.issue_candidates.drop_repository(repository_id);
+        self.forget_issue_candidates(repository_id).await;
         self.credential_status(kind, &site, repository_id)
     }
 
@@ -496,44 +423,13 @@ impl Service {
             .map_err(issue_error)
     }
 
-    /// A candidate list: the kept one while it is fresh, else the tracker's, kept again. `refresh`
-    /// skips what is kept.
-    async fn candidates<T, F, Fut>(
-        &self,
-        repository_id: RepositoryId,
-        list: CandidateList,
-        refresh: Option<bool>,
-        fetch: F,
-    ) -> RpcResult<Vec<T>>
-    where
-        T: Clone + Send + Sync + 'static,
-        F: FnOnce(Arc<dyn IssueTracker>) -> Fut,
-        Fut: Future<Output = Result<Vec<T>, IssueError>>,
-    {
-        let key = (repository_id, list);
-        if refresh != Some(true)
-            && let Some(kept) = self.issue_candidates.fresh::<T>(key, self.now())
-        {
-            return Ok(kept);
-        }
-        let tracker = self.tracker_for(repository_id).await?;
-        let fetched = fetch(tracker).await.map_err(issue_error)?;
-        self.issue_candidates.keep(key, self.now(), &fetched);
-        Ok(fetched)
-    }
-
     pub(crate) async fn issues_labels(
         &self,
         repository_id: RepositoryId,
         refresh: Option<bool>,
     ) -> RpcResult<Vec<IssueLabel>> {
-        self.candidates(
-            repository_id,
-            CandidateList::Labels,
-            refresh,
-            |tracker| async move { tracker.labels(&CancellationToken::new()).await },
-        )
-        .await
+        self.issue_candidates(repository_id, CandidateList::Labels, refresh == Some(true))
+            .await
     }
 
     pub(crate) async fn issues_assignable_users(
@@ -541,13 +437,8 @@ impl Service {
         repository_id: RepositoryId,
         refresh: Option<bool>,
     ) -> RpcResult<Vec<IssueUser>> {
-        self.candidates(
-            repository_id,
-            CandidateList::Users,
-            refresh,
-            |tracker| async move { tracker.assignable_users(&CancellationToken::new()).await },
-        )
-        .await
+        self.issue_candidates(repository_id, CandidateList::Users, refresh == Some(true))
+            .await
     }
 
     pub(crate) async fn issues_milestones(
@@ -555,11 +446,10 @@ impl Service {
         repository_id: RepositoryId,
         refresh: Option<bool>,
     ) -> RpcResult<Vec<IssueMilestone>> {
-        self.candidates(
+        self.issue_candidates(
             repository_id,
             CandidateList::Milestones,
-            refresh,
-            |tracker| async move { tracker.milestones(&CancellationToken::new()).await },
+            refresh == Some(true),
         )
         .await
     }
@@ -569,13 +459,8 @@ impl Service {
         repository_id: RepositoryId,
         refresh: Option<bool>,
     ) -> RpcResult<Vec<IssueType>> {
-        self.candidates(
-            repository_id,
-            CandidateList::Types,
-            refresh,
-            |tracker| async move { tracker.types(&CancellationToken::new()).await },
-        )
-        .await
+        self.issue_candidates(repository_id, CandidateList::Types, refresh == Some(true))
+            .await
     }
 
     pub(crate) async fn issues_priorities(
@@ -583,11 +468,10 @@ impl Service {
         repository_id: RepositoryId,
         refresh: Option<bool>,
     ) -> RpcResult<Vec<IssuePriority>> {
-        self.candidates(
+        self.issue_candidates(
             repository_id,
             CandidateList::Priorities,
-            refresh,
-            |tracker| async move { tracker.priorities(&CancellationToken::new()).await },
+            refresh == Some(true),
         )
         .await
     }
@@ -744,15 +628,18 @@ impl Service {
         key: &str,
         assignees: &[String],
     ) -> RpcResult<Issue> {
-        self.tracker_for(repository_id)
+        let result = self
+            .tracker_for(repository_id)
             .await?
             .set_assignees(key, assignees, &CancellationToken::new())
             .await
-            .map_err(issue_error)
+            .map_err(issue_error);
+        self.people_used(repository_id, assignees);
+        result
     }
 
     /// Sets the whole label set. A name the kept label list lacks may be one the tracker just
-    /// made, so the kept list is dropped, whether or not the write went through.
+    /// made, so the list is read again next time, whether or not the write went through.
     pub(crate) async fn issues_set_labels(
         &self,
         repository_id: RepositoryId,
@@ -765,12 +652,7 @@ impl Service {
             .set_labels(key, labels, &CancellationToken::new())
             .await
             .map_err(issue_error);
-        if let Some(known) = self.issue_candidates.label_names(repository_id, self.now())
-            && labels.iter().any(|name| !known.contains(name))
-        {
-            self.issue_candidates
-                .drop_list((repository_id, CandidateList::Labels));
-        }
+        self.labels_used(repository_id, labels);
         result
     }
 
@@ -1567,7 +1449,7 @@ mod tests {
         assert_eq!(jira_site_host("me@acme"), None);
     }
 
-    use ot_api::domain::{IssueCapabilities, IssueLabel, IssueTrackerKind, UnixMillis};
+    use ot_api::domain::{IssueCapabilities, IssueTrackerKind, UnixMillis};
     use ot_issues::{FakeTracker, FakeTrackerCall};
 
     use crate::{AgentTier, Caller, ManualClock};
@@ -1575,7 +1457,6 @@ mod tests {
     struct Harness {
         _dir: tempfile::TempDir,
         service: Service,
-        clock: Arc<ManualClock>,
         fake: Arc<FakeTracker>,
         module: RpcModule<Service>,
         repo: Value,
@@ -1588,7 +1469,7 @@ mod tests {
             model_dir: dir.path().join("no-model"),
             secrets: Some(Arc::new(MemorySecretStore::new()) as Arc<dyn SecretStore>),
             forge: crate::ForgeChoice::Fake(None),
-            clock: Arc::clone(&clock) as Arc<dyn crate::Clock>,
+            clock: clock as Arc<dyn crate::Clock>,
             ..Config::default()
         };
         let fake = Arc::new(fake);
@@ -1606,7 +1487,6 @@ mod tests {
         Ok(Harness {
             _dir: dir,
             service,
-            clock,
             fake,
             module,
             repo,
@@ -2085,118 +1965,6 @@ mod tests {
         }
         // What it does support still works.
         call(m, "issues.labels", json!({ "repositoryId": id })).await?;
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn candidate_lists_are_kept_five_minutes_and_refresh_bypasses() -> anyhow::Result<()> {
-        use super::{CANDIDATE_TTL_MS, CandidateList};
-
-        let h = harness(FakeTracker::new(IssueTrackerKind::GitHub)).await?;
-        let (m, id) = (&h.module, &h.repo);
-        let repo: ot_api::domain::RepositoryId = serde_json::from_value(id.clone())?;
-        let key = (repo, CandidateList::Labels);
-        let seeded = call(m, "issues.labels", json!({ "repositoryId": id })).await?;
-        assert!(names(&seeded).contains(&"bug"));
-
-        // Stand in for the tracker having changed: a read that hits the cache does not see it.
-        let swap = |name: &str| {
-            h.service.issue_candidates.keep(
-                key,
-                h.service.now(),
-                &[IssueLabel::named(name.to_owned())],
-            );
-        };
-        swap("kept");
-        let hit = call(m, "issues.labels", json!({ "repositoryId": id })).await?;
-        assert_eq!(names(&hit), vec!["kept"]);
-
-        h.clock.advance(std::time::Duration::from_millis(
-            u64::try_from(CANDIDATE_TTL_MS)? - 1,
-        ));
-        let still = call(m, "issues.labels", json!({ "repositoryId": id })).await?;
-        assert_eq!(names(&still), vec!["kept"]);
-        h.clock.advance(std::time::Duration::from_millis(1));
-        let expired = call(m, "issues.labels", json!({ "repositoryId": id })).await?;
-        assert_eq!(expired, seeded);
-
-        swap("kept");
-        let refreshed = call(
-            m,
-            "issues.labels",
-            json!({ "repositoryId": id, "refresh": true }),
-        )
-        .await?;
-        assert_eq!(refreshed, seeded);
-        // The refresh refilled the cache.
-        let after = call(m, "issues.labels", json!({ "repositoryId": id })).await?;
-        assert_eq!(after, seeded);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn the_cache_drops_on_an_unknown_label_a_tracker_change_and_a_new_login()
-    -> anyhow::Result<()> {
-        use super::CandidateList;
-
-        let h = harness(FakeTracker::new(IssueTrackerKind::GitHub)).await?;
-        let (m, id) = (&h.module, &h.repo);
-        let repo: ot_api::domain::RepositoryId = serde_json::from_value(id.clone())?;
-        let kept = |list| {
-            h.service
-                .issue_candidates
-                .fresh::<IssueLabel>((repo, list), h.service.now())
-                .is_some()
-        };
-        call(
-            m,
-            "issues.create",
-            json!({ "repositoryId": id, "issue": { "title": "Crash" } }),
-        )
-        .await?;
-        call(m, "issues.labels", json!({ "repositoryId": id })).await?;
-        assert!(kept(CandidateList::Labels));
-
-        // A name the list has: nothing dropped.
-        call(
-            m,
-            "issues.setLabels",
-            json!({ "repositoryId": id, "key": "1", "labels": ["bug"] }),
-        )
-        .await?;
-        assert!(kept(CandidateList::Labels));
-        // A name it lacks may be new on the tracker.
-        call(
-            m,
-            "issues.setLabels",
-            json!({ "repositoryId": id, "key": "1", "labels": ["brand-new"] }),
-        )
-        .await?;
-        assert!(!kept(CandidateList::Labels));
-
-        call(m, "issues.labels", json!({ "repositoryId": id })).await?;
-        call(
-            m,
-            "settings.set",
-            json!({
-                "scope": { "kind": "repository", "id": id },
-                "key": "issues.tracker",
-                "value": "linear"
-            }),
-        )
-        .await?;
-        assert!(!kept(CandidateList::Labels));
-
-        call(m, "issues.labels", json!({ "repositoryId": id })).await?;
-        call(
-            m,
-            "issues.setCredential",
-            json!({
-                "update": { "kind": "linear", "repositoryId": id, "secret": "lin_api_key" }
-            }),
-        )
-        .await?;
-        assert!(!kept(CandidateList::Labels));
         Ok(())
     }
 

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM issue_people WHERE ?1 IS NULL OR repository_id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "7967320ca49e7d07061a8797656053d690ab58600e986423075d78ee80520692"
+}

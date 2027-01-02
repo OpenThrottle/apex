@@ -85,6 +85,12 @@ pub(crate) struct Sandbox {
     /// The shot after which the fixture repository gets a file git does not know (the `auto-pull`
     /// scenario).
     pub(crate) untracked_file_after: Option<&'static str>,
+    /// Rename a table Settings › Storage reads away and back after its shots (the `storage-errors`
+    /// scenario).
+    pub(crate) storage_errors: bool,
+    /// SQL run on the sandbox's own database once a shot is taken: the shot's name and the
+    /// statements (the `run-status` scenarios).
+    pub(crate) sql_after: &'static [(&'static str, &'static str)],
     /// What the fixture repository's `.openthrottle/project.json` says once a shot is taken: the
     /// shot's name and the file (the `shared-actions` scenario).
     pub(crate) project_config_after: Vec<(&'static str, &'static str)>,
@@ -400,6 +406,8 @@ pub(crate) fn start(binaries: &Binaries, fresh: bool, extra: &[&str]) -> anyhow:
             themes_after: &[],
             fill_worktree_after: None,
             untracked_file_after: None,
+            storage_errors: false,
+            sql_after: &[],
             project_config_after: Vec::new(),
             icon_after: Vec::new(),
             studio: None,

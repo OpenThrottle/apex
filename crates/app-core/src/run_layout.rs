@@ -1,6 +1,6 @@
-//! The run screen's layout decisions (plan on the plans UX round): the toolbar (breadcrumb, Copy
-//! output, Open worktree, and a primary Resume or Cancel by the run's state), the facts strip and
-//! the stalled task's notice. Pure functions, so the screen only gathers the inputs and both UIs
+//! The run screen's layout decisions (plan on the plans UX round): the toolbar (breadcrumb, the
+//! status button with the run's facts behind it, Copy output, Open worktree, and a primary Resume or
+//! Cancel by the run's state) and the stalled task's notice. Pure functions, so the screen only gathers the inputs and both UIs
 //! draw the result.
 
 use ot_client::domain::{PlanRun, RunMcpServer, RunStatus, UnixMillis};
@@ -10,6 +10,7 @@ use crate::common::Tone;
 use crate::plan_layout::primary_label;
 use crate::route_toolbar::{
     BreadcrumbView, CrumbView, PrimaryActionView, RouteToolbarView, ToolbarActionView,
+    ToolbarLinkView, ToolbarStatusDetailsView, ToolbarStatusView,
 };
 use crate::run_output::BlockNoticeView;
 use crate::{Intent, Tab};
@@ -17,12 +18,26 @@ use crate::{Intent, Tab};
 /// A heartbeat older than this on a live run reads as a warning.
 const HEARTBEAT_WARN_MS: i64 = 60_000;
 
-/// One cell of the facts strip.
+/// How many characters of a branch's end stay visible when its middle is cut: enough for the last
+/// word and the id a loop's branch ends in.
+const BRANCH_TAIL: usize = 16;
+
+/// A value a button copies, split so that a narrow one is cut in its middle: `head` may be
+/// shortened with an ellipsis, `tail` is always drawn whole. Together they are the text copied.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CopyFactView {
+    pub head: String,
+    pub tail: String,
+    /// `Intent::CopyText` with the whole text.
+    pub intent: Intent,
+}
+
+/// One fact about a run.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FactView {
     pub label: String,
     pub value: String,
-    /// A smaller line under the value.
+    /// More about the value, for a hint.
     pub detail: Option<String>,
     /// Drawn as muted text: a fact that is not there yet.
     pub muted: bool,
@@ -32,6 +47,8 @@ pub struct FactView {
     pub mono: bool,
     /// A link the value opens, when it has one.
     pub url: Option<String>,
+    /// The value is a button that copies it (a branch).
+    pub copy: Option<CopyFactView>,
 }
 
 impl FactView {
@@ -44,8 +61,29 @@ impl FactView {
             tone: Tone::Neutral,
             mono: false,
             url: None,
+            copy: None,
         }
     }
+}
+
+/// `name` as its head and its tail, which together are `name`. The tail starts at a separator when
+/// one leaves it at least half of its length, so a word is not cut.
+fn split_branch(name: &str) -> (&str, &str) {
+    let count = name.chars().count();
+    let most = BRANCH_TAIL.min(count / 2);
+    let from = count - most;
+    let separator = name
+        .chars()
+        .enumerate()
+        .skip(from)
+        .take(most / 2 + 1)
+        .find(|(_, c)| matches!(c, '-' | '/' | '_' | '.'))
+        .map_or(from, |(n, _)| n);
+    let at = name
+        .char_indices()
+        .nth(separator)
+        .map_or(name.len(), |(at, _)| at);
+    name.split_at(at)
 }
 
 /// "12s ago", "3 min ago", "2 h ago": a heartbeat's age. A clock behind the daemon's reads
@@ -60,11 +98,11 @@ pub fn heartbeat_age(now: i64, at: i64) -> String {
     }
 }
 
-/// The heartbeat fact: its age, warned when a live run has gone quiet or lost contact, or the
-/// heartbeat has never come.
+/// The heartbeat fact: its age, warned when a running run has gone quiet or lost contact, or its
+/// heartbeat has never come. A queued run has nothing beating yet, so it is not warned about.
 #[must_use]
 pub fn heartbeat_fact(run: &PlanRun, now: i64) -> FactView {
-    let live = !run.status.is_settled();
+    let live = run.status == RunStatus::InProgress;
     let mut fact = FactView::new("Heartbeat", "");
     match run.last_heartbeat_at {
         Some(UnixMillis(at)) => {
@@ -85,31 +123,33 @@ pub fn heartbeat_fact(run: &PlanRun, now: i64) -> FactView {
     fact
 }
 
-/// The facts strip of `run`: progress, agent and model, branch, pull request and heartbeat.
-/// `progress` is "2 of 9 tasks".
+/// The facts of `run`: progress, agent and model, branch, pull request and heartbeat. `progress` is
+/// "2 of 9 tasks".
 #[must_use]
-pub fn facts(
-    progress: &str,
-    run: Option<&PlanRun>,
-    billed: Option<&str>,
-    now: i64,
-) -> Vec<FactView> {
+pub fn facts(progress: &str, run: Option<&PlanRun>, now: i64) -> Vec<FactView> {
     let mut out = vec![FactView::new("Progress", progress)];
     let Some(run) = run else {
         return out;
     };
-    let mut agent = FactView::new("Agent", {
+    out.push(FactView::new("Agent", {
         let mut parts = vec![run.driver.clone()];
         parts.extend(run.model_label());
         parts.join(" · ")
-    });
-    agent.detail = billed.map(|b| format!("Billed to {b}"));
-    out.push(agent);
+    }));
 
     out.push(match &run.branch {
         Some(branch) => {
             let mut fact = FactView::new("Branch", branch.clone());
             fact.mono = true;
+            let (head, tail) = split_branch(branch);
+            fact.copy = Some(CopyFactView {
+                head: head.to_owned(),
+                tail: tail.to_owned(),
+                intent: Intent::CopyText {
+                    text: branch.clone(),
+                    label: "branch name".to_owned(),
+                },
+            });
             fact
         }
         None => muted("Branch", "Not recorded"),
@@ -132,6 +172,71 @@ pub fn facts(
     out
 }
 
+/// The button's words when a running run's heartbeat is late or never came: "No heartbeat for
+/// 3 min". `None` while it beats.
+fn heartbeat_warning(run: &PlanRun, now: i64) -> Option<String> {
+    if run.status != RunStatus::InProgress || heartbeat_fact(run, now).tone != Tone::Warning {
+        return None;
+    }
+    Some(run.last_heartbeat_at.map_or_else(
+        || "No heartbeat".to_owned(),
+        |UnixMillis(at)| {
+            let age = heartbeat_age(now, at);
+            format!("No heartbeat for {}", age.trim_end_matches(" ago"))
+        },
+    ))
+}
+
+/// What the status button needs from the screen.
+#[derive(Clone, Debug)]
+pub struct StatusInput<'a> {
+    /// The run's status in words ("Running"), and its tone.
+    pub label: &'a str,
+    pub tone: Tone,
+    pub run: Option<&'a PlanRun>,
+    /// The daemon answers. While it does not, the age of the last heartbeat seen says nothing about
+    /// the run, so the button keeps the run's last known status.
+    pub online: bool,
+    pub facts: Vec<FactView>,
+    pub now: i64,
+}
+
+/// The run's status button: its status, or the warning that its heartbeat is late, with the facts
+/// behind it and the open pull request beside it.
+#[must_use]
+pub fn status_button(input: StatusInput<'_>) -> ToolbarStatusView {
+    let late = input
+        .run
+        .filter(|_| input.online)
+        .and_then(|run| heartbeat_warning(run, input.now));
+    let (label, tone) = late.map_or_else(
+        || (input.label.to_owned(), input.tone),
+        |late| (late, Tone::Warning),
+    );
+    let link = input.run.and_then(|run| {
+        let url = run.pr_url.clone()?;
+        Some(ToolbarLinkView {
+            label: run
+                .pr_number
+                .map_or_else(|| "Pull request".to_owned(), |n| format!("#{n}")),
+            name: run.pr_number.map_or_else(
+                || "Open pull request".to_owned(),
+                |n| format!("Open pull request #{n}"),
+            ),
+            url,
+        })
+    });
+    ToolbarStatusView {
+        label,
+        tone,
+        details: Some(ToolbarStatusDetailsView {
+            title: "Run details".to_owned(),
+            facts: input.facts,
+            link,
+        }),
+    }
+}
+
 /// Whether `run` had the signed-in browser, and for which sites, from the MCP servers it
 /// recorded.
 #[must_use]
@@ -141,8 +246,11 @@ pub fn browser_fact(run: &PlanRun, servers: &[RunMcpServer]) -> FactView {
         .find(|server| server.name == "browser" && server.included && !server.sites.is_empty());
     match browser {
         Some(browser) => {
-            let mut fact = FactView::new("Browser", browser.sites.join(", "));
-            fact.detail = Some("Signed in; subdomains included".to_owned());
+            let mut fact = FactView::new(
+                "Browser",
+                format!("{}, signed in", browser.sites.join(", ")),
+            );
+            fact.detail = Some("Subdomains included".to_owned());
             fact
         }
         // A live run records its servers as it starts.
@@ -158,8 +266,10 @@ fn muted(label: &str, value: &str) -> FactView {
 }
 
 /// What the toolbar needs from the screen.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct ToolbarInput<'a> {
+    /// The status button ([`status_button`]).
+    pub status: ToolbarStatusView,
     pub plan_title: &'a str,
     /// A run has not settled: the primary action is Cancel run.
     pub live_run: bool,
@@ -240,6 +350,7 @@ pub fn run_toolbar(input: &ToolbarInput<'_>) -> RouteToolbarView {
         secondary,
         more,
         primary: Some(PrimaryActionView::new(primary)),
+        status: Some(input.status.clone()),
         ..RouteToolbarView::default()
     }
 }
@@ -300,7 +411,7 @@ mod tests {
                 server("browser", &["claude.ai", "example.com"]),
             ],
         );
-        assert_eq!(with.value, "claude.ai, example.com");
+        assert_eq!(with.value, "claude.ai, example.com, signed in");
         assert!(!with.muted);
 
         let without = browser_fact(&run, &[server("openthrottle", &[])]);
@@ -342,7 +453,7 @@ mod tests {
     fn facts_cover_progress_agent_branch_pull_request_and_heartbeat() {
         let mut r = run(PlanId::new_v7(), RunStatus::InProgress);
         r.last_heartbeat_at = Some(UnixMillis(NOW - 12_000));
-        let strip = facts("2 of 9 tasks", Some(&r), Some("API key"), NOW);
+        let strip = facts("2 of 9 tasks", Some(&r), NOW);
         let shown: Vec<(&str, &str)> = strip
             .iter()
             .map(|f| (f.label.as_str(), f.value.as_str()))
@@ -357,29 +468,147 @@ mod tests {
                 ("Heartbeat", "12s ago"),
             ]
         );
-        assert_eq!(strip[1].detail.as_deref(), Some("Billed to API key"));
+        assert_eq!(strip[1].detail, None, "who pays is not shown here");
         assert!(strip[2].mono);
         assert_eq!(strip[3].url, None);
 
         r.pr_number = Some(41);
         r.pr_url = Some("https://example.com/pr/41".to_owned());
-        let linked = facts("x", Some(&r), None, NOW);
+        let linked = facts("x", Some(&r), NOW);
         assert_eq!(linked[3].value, "#41");
         assert_eq!(linked[3].url.as_deref(), Some("https://example.com/pr/41"));
         // An older run settled with a number and no address: the number, unlinked.
         r.pr_url = None;
-        let unlinked = facts("x", Some(&r), None, NOW);
+        let unlinked = facts("x", Some(&r), NOW);
         assert_eq!(unlinked[3].value, "#41");
         assert_eq!(unlinked[3].url, None);
     }
 
     #[test]
     fn with_no_run_only_progress_shows() {
-        assert_eq!(facts("0 of 3 tasks", None, None, NOW).len(), 1);
+        assert_eq!(facts("0 of 3 tasks", None, NOW).len(), 1);
+    }
+
+    fn button(run: &PlanRun, label: &str, online: bool) -> ToolbarStatusView {
+        status_button(StatusInput {
+            label,
+            tone: Tone::of_run(run.status),
+            run: Some(run),
+            online,
+            facts: facts("1 of 2 tasks", Some(run), NOW),
+            now: NOW,
+        })
+    }
+
+    #[test]
+    fn the_status_button_says_the_status_or_that_the_heartbeat_is_late() {
+        let mut r = run(PlanId::new_v7(), RunStatus::InProgress);
+        r.last_heartbeat_at = Some(UnixMillis(NOW - 4_000));
+        let shown = |r: &PlanRun, label: &str, online: bool| {
+            let status = button(r, label, online);
+            (status.label, status.tone)
+        };
+        assert_eq!(
+            shown(&r, "Running", true),
+            ("Running".to_owned(), Tone::Active)
+        );
+
+        r.last_heartbeat_at = Some(UnixMillis(NOW - 180_000));
+        assert_eq!(
+            shown(&r, "Running", true),
+            ("No heartbeat for 3 min".to_owned(), Tone::Warning)
+        );
+        assert_eq!(
+            shown(&r, "Running", false),
+            ("Running".to_owned(), Tone::Active),
+            "offline, the age is the app's own silence"
+        );
+        r.last_heartbeat_at = None;
+        assert_eq!(
+            shown(&r, "Running", true),
+            ("No heartbeat".to_owned(), Tone::Warning)
+        );
+
+        // A queued run has no executor yet, and a settled one needs none.
+        for (status, label) in [
+            (RunStatus::Queued, "Queued"),
+            (RunStatus::Completed, "Completed"),
+            (RunStatus::Failed, "Failed"),
+            (RunStatus::Stale, "Lost contact"),
+        ] {
+            r.status = status;
+            assert_eq!(
+                shown(&r, label, true),
+                (label.to_owned(), Tone::of_run(status))
+            );
+        }
+    }
+
+    #[test]
+    fn the_status_button_carries_the_facts_and_links_an_open_pull_request() {
+        let mut r = run(PlanId::new_v7(), RunStatus::InProgress);
+        let details = |r: &PlanRun| button(r, "Running", true).details.expect("details");
+        let none = details(&r);
+        assert_eq!(none.facts.len(), 5);
+        assert_eq!(none.link, None);
+
+        r.pr_number = Some(412);
+        assert_eq!(details(&r).link, None, "a number with no address is text");
+
+        r.pr_url = Some("https://example.com/pr/412".to_owned());
+        let link = details(&r).link.expect("link");
+        assert_eq!(
+            (link.label.as_str(), link.url.as_str()),
+            ("#412", "https://example.com/pr/412")
+        );
+
+        r.pr_number = None;
+        assert_eq!(details(&r).link.expect("link").label, "Pull request");
+    }
+
+    #[test]
+    fn a_branch_is_split_so_its_end_stays_and_copies_whole() {
+        let long = "ot/finalize-scheduled-webhook-tasks-01a2aa8d";
+        assert_eq!(
+            split_branch(long),
+            ("ot/finalize-scheduled-webhook", "-tasks-01a2aa8d")
+        );
+        assert_eq!(
+            split_branch("feature/averyveryverylongword"),
+            ("feature/averyve", "ryverylongword"),
+            "no separator to start at"
+        );
+        assert_eq!(split_branch("main"), ("ma", "in"));
+        assert_eq!(split_branch(""), ("", ""));
+        assert_eq!(split_branch("éà/ü"), ("éà", "/ü"), "between characters");
+
+        let mut r = run(PlanId::new_v7(), RunStatus::InProgress);
+        r.branch = Some(long.to_owned());
+        let copy = facts("x", Some(&r), NOW)[2].copy.clone().expect("copy");
+        assert_eq!(format!("{}{}", copy.head, copy.tail), long);
+        assert_eq!(
+            copy.intent,
+            Intent::CopyText {
+                text: long.to_owned(),
+                label: "branch name".to_owned(),
+            }
+        );
+
+        r.branch = None;
+        let missing = &facts("x", Some(&r), NOW)[2];
+        assert_eq!(
+            (missing.value.as_str(), &missing.copy),
+            ("Not recorded", &None)
+        );
     }
 
     fn input() -> ToolbarInput<'static> {
         ToolbarInput {
+            status: ToolbarStatusView {
+                label: "Running".to_owned(),
+                tone: Tone::Active,
+                details: None,
+            },
             plan_title: "Rebuild",
             live_run: false,
             resume_from: None,

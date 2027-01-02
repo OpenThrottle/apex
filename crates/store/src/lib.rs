@@ -58,6 +58,7 @@ mod error;
 mod events;
 mod ids;
 mod imported_access;
+mod issue_people;
 mod ledger;
 mod live_secrets;
 mod loop_commands;
@@ -153,6 +154,7 @@ pub use command_runs::{CommandEnd, FiredCommand};
 pub use db::open_pool;
 pub use error::{AutomationGuard, ProjectActionRefusal, Refusal, StoreError};
 pub use events::{EVENT_RETENTION_DAYS, FeedFilter, FeedRead};
+pub use issue_people::IssuePeople;
 pub use live_secrets::LiveSecrets;
 pub use loops::{INTERRUPTED_REASON, LoopChildren, NewLoop};
 pub use mcp::{

@@ -60,7 +60,6 @@ fn open_menu(at: Option<&str>) {
         "{} requestAnimationFrame(() => {{
            const pop = document.querySelector('.prs-pop');
            if (!pop) return;
-           pop.__otPreferred = 'bottom';
            window.__otPlaceAll();
            (pop.querySelector('{at}') || pop.querySelector('[role^=menuitem]'))?.focus();
          }});",
@@ -386,6 +385,7 @@ fn MenuPanel(
             role: "menu",
             aria_label: "{label}",
             "data-place": "anchor",
+            "data-prefer": "bottom",
             onkeydown: move |event| {
                 match event.key() {
                     Key::ArrowDown => step(Some(1), false),

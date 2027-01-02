@@ -559,6 +559,7 @@ impl IssuesScreen {
                     crate::automations::relative_time(self.clock.now_ms(), at)
                 ),
                 tone: Tone::Neutral,
+                details: None,
             }),
             ..RouteToolbarView::default()
         }
