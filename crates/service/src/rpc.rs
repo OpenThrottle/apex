@@ -76,16 +76,16 @@ use ot_api::{
     NewChatSecret, NewMcpInstance, NewWorktree, NextTask, OnePasswordStatus, OnePasswordUpdate,
     OtApiServer, Page, PairedDevice, PairedDevices, PairingInvite, PathInfo, PathUpdate,
     Permission, PermissionStatus, PhoneAccess, PhoneAccessUpdate, PlanContext, PlanPage,
-    ProjectAvatar, ProjectSummary, PrunedBranch, PushConfirmation, RecordedVisual, RelayAccess,
-    RelayUpdate, RepositoryActivity, RepositoryGrantOffer, RepositoryPullStatus, RepositorySkills,
-    ResolvedItem, RetentionPreview, RpcResult, RunSettled, RunTarget, SKILL_USAGE_MAX_DAYS,
-    ScreenshotData, SecretCheck, SessionActivity, SessionContext, SessionCost,
-    SessionImportProgress, SessionImportRequest, SessionImportScan, SessionSettings, SessionTarget,
-    SessionToolCall, SettingEntry, SettingsOverrides, SkillCatalog, SkillFileComparison,
-    SkillFolder, SkillUsageDetail, SkillUsageSummary, SourceControlStatus, StorageReclaimed,
-    StorageSummary, StorageUsage, TerminalForeground, TerminalId, TerminalScreenText,
-    TerminalSearchResult, TerminalSummary, TerminalUrlTarget, TextGenConfig, TextGenState,
-    TextGenTest, TextGenUpdate, TurnSettings, UpdateStatus, UsageDays, UsageLimits,
+    PowerStatus, ProjectAvatar, ProjectSummary, PrunedBranch, PushConfirmation, RecordedVisual,
+    RelayAccess, RelayUpdate, RepositoryActivity, RepositoryGrantOffer, RepositoryPullStatus,
+    RepositorySkills, ResolvedItem, RetentionPreview, RpcResult, RunSettled, RunTarget,
+    SKILL_USAGE_MAX_DAYS, ScreenshotData, SecretCheck, SessionActivity, SessionContext,
+    SessionCost, SessionImportProgress, SessionImportRequest, SessionImportScan, SessionSettings,
+    SessionTarget, SessionToolCall, SettingEntry, SettingsOverrides, SkillCatalog,
+    SkillFileComparison, SkillFolder, SkillUsageDetail, SkillUsageSummary, SourceControlStatus,
+    StorageReclaimed, StorageSummary, StorageUsage, TerminalForeground, TerminalId,
+    TerminalScreenText, TerminalSearchResult, TerminalSummary, TerminalUrlTarget, TextGenConfig,
+    TextGenState, TextGenTest, TextGenUpdate, TurnSettings, UpdateStatus, UsageDays, UsageLimits,
     UsageSourceDraft, UsageSourceTest, UsageSummary, Uuid, WakeSetting, WakeSettingUpdate,
     WebhookRelayStatus, WebhookRelayUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent,
     WorktreePrepared, WorktreeRemoval, WorktreeSettingsState, automation_runs_limit,
@@ -2288,6 +2288,65 @@ impl OtApiServer for Service {
         Service::storage_reclaim(self).await
     }
 
+    async fn diagnostics_logs(&self, query: ot_api::LogQuery) -> RpcResult<ot_api::LogPage> {
+        self.approver("read the log")?;
+        Service::diagnostics_logs(self, query).await
+    }
+
+    async fn diagnostics_subscribe_logs(
+        &self,
+        pending: PendingSubscriptionSink,
+        query: ot_api::LogFollow,
+    ) -> SubscriptionResult {
+        if self.approver("follow the log").is_err() {
+            pending
+                .reject(ApiError::Forbidden(
+                    "only a paired admin may follow the log".to_owned(),
+                ))
+                .await;
+            return Ok(());
+        }
+        self.follow_logs(pending, query).await
+    }
+
+    async fn diagnostics_failures(&self, range: ot_api::TimeRange) -> RpcResult<ot_api::Failures> {
+        self.approver("read recent failures")?;
+        Service::diagnostics_failures(self, range).await
+    }
+
+    async fn diagnostics_traces(&self, range: ot_api::TimeRange) -> RpcResult<ot_api::TraceReport> {
+        self.approver("read traces")?;
+        Service::diagnostics_traces(self, range).await
+    }
+
+    async fn diagnostics_history(
+        &self,
+        range: ot_api::TimeRange,
+    ) -> RpcResult<ot_api::ResourceHistory> {
+        self.approver("read the machine's history")?;
+        Ok(Service::diagnostics_history(self, range))
+    }
+
+    async fn diagnostics_processes(&self) -> RpcResult<ot_api::ProcessList> {
+        self.approver("list otd's processes")?;
+        Service::diagnostics_processes(self).await
+    }
+
+    async fn diagnostics_stop_process(&self, pid: u32, started_at_ms: u64) -> RpcResult<()> {
+        self.local_only("stop a process")?;
+        Service::diagnostics_stop_process(self, pid, started_at_ms).await
+    }
+
+    async fn diagnostics_export_state(&self) -> RpcResult<ot_api::TraceExportState> {
+        self.approver("read where traces are sent")?;
+        Ok(self.config.trace_export.state())
+    }
+
+    async fn diagnostics_export_test(&self) -> RpcResult<ot_api::TraceExportTest> {
+        self.approver("send a test span")?;
+        self.test_trace_export().await
+    }
+
     async fn storage_retention_preview(
         &self,
         key: SettingKey,
@@ -2317,8 +2376,19 @@ impl OtApiServer for Service {
     }
 
     async fn keep_awake_set(&self, update: KeepAwakeSettingUpdate) -> RpcResult<KeepAwakeSetting> {
-        self.local_only("change the keep-awake setting")?;
+        // The hold during turns is an ordinary daemon setting, which an `admin` device changes
+        // too; keeping the display on and the Mac unlocked is not.
+        if update.enabled.is_some() || !matches!(self.caller, Caller::Device(_)) {
+            self.local_only("change the keep-awake setting")?;
+        }
         Ok(self.keep_awake_update(&update)?)
+    }
+
+    async fn power_get(&self) -> RpcResult<PowerStatus> {
+        if matches!(self.caller, Caller::Anonymous) {
+            return Err(ApiError::Forbidden("not authenticated".to_owned()).into());
+        }
+        Ok(self.power_status().await)
     }
 
     async fn permissions_get(&self) -> RpcResult<Vec<PermissionStatus>> {
@@ -7789,6 +7859,31 @@ impl OtApiServer for Service {
         chat_id: Option<ChatId>,
     ) -> RpcResult<IssueSummary> {
         Self::issues_create(self, repository_id, &issue, chat_id).await
+    }
+
+    async fn agent_feedback_submit(
+        &self,
+        report: ot_api::domain::NewAgentFeedback,
+    ) -> RpcResult<ot_api::domain::AgentFeedback> {
+        self.submit_agent_feedback(report).await
+    }
+
+    async fn agent_feedback_list(&self) -> RpcResult<Vec<ot_api::domain::AgentFeedback>> {
+        self.list_agent_feedback().await
+    }
+
+    async fn agent_feedback_approve(
+        &self,
+        id: ot_api::domain::AgentFeedbackId,
+    ) -> RpcResult<ot_api::domain::AgentFeedback> {
+        self.approve_agent_feedback(id).await
+    }
+
+    async fn agent_feedback_decline(
+        &self,
+        id: ot_api::domain::AgentFeedbackId,
+    ) -> RpcResult<ot_api::domain::AgentFeedback> {
+        self.decline_agent_feedback(id).await
     }
 
     async fn feedback_file(&self, feedback: NewFeedback) -> RpcResult<FiledFeedback> {

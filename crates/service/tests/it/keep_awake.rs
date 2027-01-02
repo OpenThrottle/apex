@@ -31,6 +31,7 @@ fn setting(enabled: bool, active: bool) -> KeepAwakeSetting {
         supported: true,
         active,
         error: None,
+        during_turns: true,
     }
 }
 
@@ -163,7 +164,13 @@ async fn keep_awake_is_refused_where_it_is_unsupported() -> anyhow::Result<()> {
             jsonrpsee::core::params::ObjectParams::new(),
         )
         .await?;
-    assert_eq!(seen, KeepAwakeSetting::default());
+    assert_eq!(
+        seen,
+        KeepAwakeSetting {
+            during_turns: true,
+            ..KeepAwakeSetting::default()
+        }
+    );
     Ok(())
 }
 
@@ -176,6 +183,9 @@ async fn turning_keep_awake_off_leaves_a_runs_own_hold() -> anyhow::Result<()> {
     let report = rig.tick_at(fire).await?;
     let running = rig
         .wait_for(&report.fired[0], AutomationRunStatus::Running)
+        .await?;
+    // The run's chat turn has a hold of its own: off, the run keeps its one.
+    rig.call::<KeepAwakeSetting>("keepAwake.set", json!({"update": {"duringTurns": false}}))
         .await?;
     tick(&rig).await?;
     assert_eq!((rig.power.holds(), rig.power.display_holds()), (1, 0));

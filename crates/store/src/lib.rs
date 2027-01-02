@@ -9,6 +9,7 @@ mod activity;
 mod agent_accounts;
 mod agent_clients;
 mod agent_commands;
+mod agent_feedback;
 mod agent_sessions;
 mod attachments;
 mod browser_profiles;

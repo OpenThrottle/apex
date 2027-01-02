@@ -7,6 +7,7 @@ mod activity;
 mod agent;
 mod agent_client;
 mod agent_command;
+mod agent_feedback;
 mod agent_models;
 mod agent_switches;
 mod attachment;
@@ -49,6 +50,7 @@ mod page_content;
 mod page_pick;
 mod patch;
 mod plan;
+mod power_profile;
 mod pr_url;
 mod project;
 mod project_action;
@@ -56,6 +58,7 @@ mod project_config;
 mod project_context;
 mod project_folder;
 mod prompt;
+pub mod public_scrub;
 mod pull_request;
 mod pull_request_ci;
 mod pull_request_page;
@@ -105,6 +108,10 @@ pub use agent_client::{
     AgentClientParseError, AgentTier,
 };
 pub use agent_command::{AgentCommand, starts_with_command, with_preamble};
+pub use agent_feedback::{
+    AGENT_FEEDBACK_PER_TURN, AGENT_FEEDBACK_SUBJECT_MAX, AGENT_FEEDBACK_TEXT_MAX, AgentFeedback,
+    AgentFeedbackKind, AgentFeedbackMode, AgentFeedbackState, NewAgentFeedback,
+};
 pub use agent_models::{
     AgentModel, AgentModels, MAX_MODEL_ID, MAX_MODEL_NAME, ModelOverride, ModelOverrides,
     RemovedModel, check_model_id,
@@ -188,13 +195,13 @@ pub use goal::{
 };
 pub use id_query::{ID_FRAGMENT_MIN, IdQuery, IdRange, fragment_range};
 pub use ids::{
-    AgentAccountId, AgentClientId, ArtifactId, AttachmentId, AutomationId, AutomationRunId,
-    BrowserProfileId, BrowserTabId, ChainId, ChatGroupId, ChatId, ChatRuleId, ChatSecretId,
-    ChatTurnId, CheckoutId, ComposerStashId, ContextItemId, DeviceId, DraftReviewCommentId,
-    IdParseError, JobId, LoopId, McpInstanceId, MessageId, NoteId, PlanId, PreparedWorktreeId,
-    ProjectActionId, ProjectFolderId, ProjectId, PullRequestViewId, RepositoryId, RepositoryRuleId,
-    RunId, SessionId, TaskCommitId, TaskId, TaskReviewCommentId, TaskReviewId, UsageSourceId,
-    WebhookDeliveryId,
+    AgentAccountId, AgentClientId, AgentFeedbackId, ArtifactId, AttachmentId, AutomationId,
+    AutomationRunId, BrowserProfileId, BrowserTabId, ChainId, ChatGroupId, ChatId, ChatRuleId,
+    ChatSecretId, ChatTurnId, CheckoutId, ComposerStashId, ContextItemId, DeviceId,
+    DraftReviewCommentId, IdParseError, JobId, LoopId, McpInstanceId, MessageId, NoteId, PlanId,
+    PreparedWorktreeId, ProjectActionId, ProjectFolderId, ProjectId, PullRequestViewId,
+    RepositoryId, RepositoryRuleId, RunId, SessionId, TaskCommitId, TaskId, TaskReviewCommentId,
+    TaskReviewId, UsageSourceId, WebhookDeliveryId,
 };
 pub use issue::{
     ChatIssueLink, HideReason, ISSUE_LIST_LIMIT_DEFAULT, ISSUE_LIST_LIMIT_MAX, Issue,
@@ -264,6 +271,7 @@ pub use plan::{
     NEEDS_REVIEW_TAG, NewPlan, NewPlanTag, Plan, PlanDraft, PlanLatestRun, PlanListItem, PlanPatch,
     PlanQueue, PlanQueueKind, PlanSort, PlanTag, TagDimension, TagError, TagSource, check_tag,
 };
+pub use power_profile::PowerProfile;
 pub use pr_url::{TurnPrUrl, last_pr_url, pr_number};
 pub use project::{
     Abbreviation, AvatarMime, MAX_AVATAR_BYTES, MAX_COMMIT_INSTRUCTIONS, MAX_TITLE_STYLE,

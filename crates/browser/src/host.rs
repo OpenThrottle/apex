@@ -75,6 +75,10 @@ pub fn launch_args(browser: &Browser, profile: &Path, mode: Mode) -> LaunchArgs 
 pub trait Child: Send {
     /// Whether the process is still running. A process that has ended stays ended.
     fn is_running(&mut self) -> bool;
+    /// Its process id, where it is a process.
+    fn pid(&self) -> Option<u32> {
+        None
+    }
     /// Ask it to quit, so it saves its state, and wait a moment for it to end.
     fn stop(&mut self);
 }
@@ -99,6 +103,10 @@ struct Process(std::process::Child);
 const STOP_WAIT: Duration = Duration::from_secs(5);
 
 impl Child for Process {
+    fn pid(&self) -> Option<u32> {
+        Some(self.0.id())
+    }
+
     fn is_running(&mut self) -> bool {
         matches!(self.0.try_wait(), Ok(None))
     }
@@ -269,6 +277,14 @@ impl BrowserHost {
             }
             _ => !locked_by_live_browser(profile) || debugging_port(profile).is_some(),
         }
+    }
+
+    /// The process id of the browser this host started, while it runs.
+    #[must_use]
+    pub fn pid(&self) -> Option<u32> {
+        let mut guard = self.child();
+        Self::running(&mut guard)?;
+        guard.as_ref()?.child.pid()
     }
 
     /// The installed browser and whether it runs. Never an error: no browser is a normal state.

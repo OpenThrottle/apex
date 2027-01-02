@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT MIN(r.requested_at) AS \"since?: i64\"\n               FROM chat_turns t\n               JOIN chats c ON c.id = t.chat_id AND c.native_subagent = 0\n               LEFT JOIN chat_permission_requests r ON r.turn_id = t.id AND r.decision IS NULL\n               WHERE t.status = 'RUNNING'\n               GROUP BY t.id",
+  "describe": {
+    "columns": [
+      {
+        "name": "since?: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "c38c2e5044bb75870446dda82ca20d996aab86a11a168b43ae9c32326a95f1bd"
+}

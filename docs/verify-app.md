@@ -134,6 +134,9 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
   Threads list, the reply, the steps, a message pasted into the composer (`pastecomposer:<text>`, no commas), the file, all
   of it selected, the diff and a narrow window, then off from ⌘K. `broadcasting:<on|off>` fails unless the page hides something, or
   has nothing hidden left.
+- `agent-feedback`: agents' reports about OpenThrottle on the fake forge: two cards in the thread that made them, one
+  filed there (`agentfeedback:file=<n>`), then Settings › Diagnostics' Agent feedback with a third from the command line,
+  one declined there (`agentfeedback:decline=<n>`), the third failing while signed out with Retry, and the thread again.
 - `changes-tab`: the seeded task's Changes tab and its first file's diff.
 - `step-diff`: a thread whose agent edited files: the activity line opened (`activityline:1`) with
   Open diff on each edit step, one on a file left unchanged (`stepdiff:4`) saying so, then one of a
@@ -234,6 +237,9 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
   (`shot:updates`), Nightly picked (`updatetrack:nightly`, which writes `updates.track` and re-checks), then Check now
   (`checkupdates`). The sandbox's otd is an unstamped dev build, so its feed is never reached: the card shows the
   failure a check gets, not a release.
+- `licenses`: Settings › Updates' Open source licences row (`license:page`) and the page it opens: the list, filtered
+  by part of a crate's name and by MIT (`license:filter=<text>`), then with the daemon stopped one licence's full text
+  (`license:open=<name>`, `license:close`), and Settings search finding the page.
 - `updates-waiting`: the same page while an update waits for the commands of automations that are running: the card names
   them and offers Install now anyway. It shows the app's demo data (`OT_DEMO_UPDATE=waiting`), as installing needs a
   signed release.
@@ -253,6 +259,13 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
   details are open, 760 px and 390 px wide (the sheet, the more menu), offline, finished and failed. The run is changed in the
   sandbox's database between shots (`RUN_STATUS`). `fitstall:<selector>` fails unless each control there has a touch area
   44 px tall that no other control covers, whatever height it is drawn at.
+- `diagnostics`: Settings › Diagnostics (`settingspage:diagnostics`) with a terminal open behind it: the Privacy
+  note, the resource charts, the processes with Stop asking first (`diagnostics:<stop=<n>|cancelstop|confirmstop>`), recent failures
+  and a logged one opened in the log (`diagnostics:logfailure`), the log paused (`diagnostics:pause`), the traces,
+  then an export address nothing listens on saved and tested (`diagnostics:url=<text>`, `diagnostics:test`).
+- `power`: Settings › General's Power section: Keep awake while agents work turned off (`turnsawake`), Battery saver
+  and Performance chosen (`powerprofile:<performance|balanced|batterySaver>`) with the state now beside them, then
+  Settings' search for battery (`settingssearch:<text>`). The state shown is the real Mac's.
 - `storage-reclaim`: Settings › Storage (`settingspage:storage`): the sizes (`shot:storage`), then Reclaim pressed (`reclaimstorage`) and its toast.
 - `storage-measuring`: the same page while a clone cache too big to measure in time is walked (`/System` stands in for it):
   the database's sizes at once and `Measuring…` for the folders (`shot:measuring`), then the cache as `at least` its size,

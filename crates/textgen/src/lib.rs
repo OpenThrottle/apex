@@ -19,12 +19,15 @@ pub mod cli;
 pub mod http;
 mod kind;
 
+use ot_trace::Ending;
 use std::collections::VecDeque;
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tracing::Instrument as _;
+use tracing::field::Empty;
 
 use ot_api::domain::{BranchNaming, WorktreeSettings};
 use serde::{Deserialize, Serialize};
@@ -306,7 +309,17 @@ impl TextGen {
     ) -> Result<String, GenError> {
         let prompt = Prompt::new(kind, context);
         let started = Instant::now();
-        let result = match tokio::time::timeout(limit, generator.complete(&prompt)).await {
+        // The kind only: a generator's label may name an address.
+        let ending = Ending::new(tracing::info_span!(
+            "textgen",
+            textgen.kind = kind.as_str(),
+            outcome = Empty,
+            error_code = Empty,
+        ));
+        let completed = generator
+            .complete(&prompt)
+            .instrument(ending.span().clone());
+        let result = match tokio::time::timeout(limit, completed).await {
             Ok(Ok(raw)) => match kind {
                 TextKind::BranchName => clean_branch(&raw, &context.branch),
                 _ => clean_styled(kind, &raw, context.free_form),
@@ -315,6 +328,13 @@ impl TextGen {
             Ok(Err(error)) => Err(error),
             Err(_) => Err(GenError::TimedOut(limit)),
         };
+        match &result {
+            Ok(_) => ending.ok(),
+            Err(GenError::Unavailable(_)) => ending.error("unavailable"),
+            Err(GenError::Failed(_)) => ending.error("failed"),
+            Err(GenError::TimedOut(_)) => ending.error("timed_out"),
+            Err(GenError::Unusable) => ending.error("unusable"),
+        }
         self.record(Generation {
             kind,
             generator: generator.label(),

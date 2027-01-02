@@ -18,6 +18,7 @@ use ot_app_core::{
     Tone, TurnItemView, TurnView, UsageLimitAction, UsageLimitView,
 };
 
+use crate::agent_feedback::ThreadFeedback;
 use crate::agent_preview::{AgentTabsWatch, FloatingPreview};
 use crate::attach_visual::AttachVisualDialog;
 use crate::browser_pane::BrowserPane;
@@ -586,8 +587,10 @@ pub(crate) fn Thread(view: ChatView) -> Element {
                         for run in view.action_runs.iter().filter(|r| r.after_turn_id.as_deref() == Some(turn.id.as_str())) {
                             ActionRunNote { run: run.clone() }
                         }
+                        ThreadFeedback { cards: view.agent_feedback.clone(), after: Some(turn.id.clone()) }
                     }
                 }
+                ThreadFeedback { cards: view.agent_feedback.clone(), after: None }
                 if let Some(divider) = &view.trailing_divider {
                     SessionDivider { divider: divider.clone() }
                 }

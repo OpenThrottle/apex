@@ -100,12 +100,28 @@ const INDEX: &[Indexed] = &[
         "Saved",
         "When the offline copy was last saved.",
     ),
-    card(P::General, "Power", "Whether this Mac stays awake."),
+    card(
+        P::General,
+        "Power",
+        "Whether this Mac stays awake, and how much work runs in the background.",
+    ),
     row(
         P::General,
         "Power",
         "Keep this Mac awake",
         "Stop idle sleep, display off and the lock screen while OpenThrottle runs, with caffeinate.",
+    ),
+    row(
+        P::General,
+        "Power",
+        "Keep awake while agents work",
+        "No idle sleep during chat turns, on mains or battery power. Closing the lid still sleeps.",
+    ),
+    row(
+        P::General,
+        "Power",
+        "Background activity",
+        "Performance, Balanced or Battery saver: how often background work runs, and when it pauses for battery, sleep or Low Power Mode.",
     ),
     card(P::General, "Loops", "How many loops run at once."),
     row(
@@ -1018,7 +1034,7 @@ const INDEX: &[Indexed] = &[
         P::Storage,
         "Kept files",
         "Keep logs for",
-        "How many days of daemon log files are kept. Retention.",
+        "How many days of daemon log and trace files are kept. Retention.",
     ),
     row(
         P::Storage,
@@ -1036,6 +1052,53 @@ const INDEX: &[Indexed] = &[
         P::Updates,
         "Updates",
         "The version you run, the Stable or Nightly track, checking for updates and installing one.",
+    ),
+    // Open source licences
+    card(
+        P::Licenses,
+        "Components",
+        "Every crate and bundled component, filtered by name or licence such as MIT or Apache.",
+    ),
+    // Diagnostics
+    card(
+        P::Diagnostics,
+        "Privacy",
+        "No usage data, crash reports or logs are sent to OpenThrottle's makers. Telemetry opt-out.",
+    ),
+    card(
+        P::Diagnostics,
+        "Resources",
+        "CPU and memory of this computer over the last hour, six hours or day.",
+    ),
+    card(
+        P::Diagnostics,
+        "Processes",
+        "What OpenThrottle is running: agents, terminals, the browser and device tools. Stop one.",
+    ),
+    card(
+        P::Diagnostics,
+        "Recent failures",
+        "Errors, warnings and failed spans, grouped.",
+    ),
+    card(
+        P::Diagnostics,
+        "Logs",
+        "The daemon's log, live: filter by level or text, pause, copy, show in Finder.",
+    ),
+    card(
+        P::Diagnostics,
+        "Traces",
+        "Latency and failure rates by kind of work, and the slowest spans. Performance.",
+    ),
+    card(
+        P::Diagnostics,
+        "OpenTelemetry export",
+        "Send traces to your own OTLP receiver. Address, endpoint, telemetry. Nothing is sent to us.",
+    ),
+    card(
+        P::Diagnostics,
+        "Agent feedback",
+        "Reports agents wrote about OpenThrottle: file or don't send. Off, when I ask, or also on problems. GitHub issue.",
     ),
 ];
 
@@ -1339,6 +1402,21 @@ mod tests {
                 }),
                 "{query}"
             );
+        }
+    }
+
+    #[test]
+    fn the_power_settings_are_found_by_battery_and_sleep() {
+        for query in ["battery", "sleep"] {
+            let hits = search_settings(query);
+            for title in ["Background activity", "Keep awake while agents work"] {
+                assert!(
+                    hits.iter()
+                        .any(|hit| hit.page == SettingsPage::General && hit.title == title),
+                    "{query}: {:?}",
+                    titles(&hits)
+                );
+            }
         }
     }
 

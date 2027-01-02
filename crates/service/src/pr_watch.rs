@@ -1,14 +1,13 @@
 //! The pull request watch in otd (OT plan 700f39eb): queued once at startup and every
 //! `pr_watch_every`, at most one waiting at a time. The job itself is `ot_loop::PullRequestWatcher`.
 
-use std::time::Duration;
-
 use ot_api::OtApiServer as _;
 use ot_api::domain::ChatId;
 use ot_loop::{BoxFuture, PrWatchEvent, PrWatchSink, PrWatchSubject};
 use tokio::sync::watch;
 
 use crate::Service;
+use crate::background::Background;
 
 /// Sends a watched pull request's activity to its thread as a message (OT plan 01a2a1b0).
 #[derive(Clone, Debug)]
@@ -42,19 +41,18 @@ impl PrWatchSink for ThreadWake {
 }
 
 impl Service {
-    /// Queue a pull request watch every `pr_watch_every`, unless one is already waiting; startup
-    /// already queued one.
+    /// Queue a pull request watch every `pr_watch_every` (`power.profile` may slow it, and never
+    /// pauses it), unless one is already waiting; startup already queued one.
     pub(crate) async fn pr_watch_loop(&self, mut shutdown: watch::Receiver<bool>) {
         let Some(every) = self.config.pr_watch_every else {
             return;
         };
-        let mut tick = tokio::time::interval(every.max(Duration::from_millis(1)));
-        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        tick.tick().await; // the first tick is immediate; startup already queued a watch
+        // Startup already queued a watch, so the first is one interval from now.
+        let mut pace = self.pace(Background::PullRequestWatch, every, every);
         self.link_branch_pull_requests().await;
         while !*shutdown.borrow() {
             tokio::select! {
-                _ = tick.tick() => {
+                () = pace.due() => {
                     self.link_branch_pull_requests().await;
                     if let Err(err) = self.pr_watches.enqueue_if_idle().await {
                         tracing::warn!(%err, "could not queue a pull request watch");

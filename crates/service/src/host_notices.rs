@@ -247,7 +247,19 @@ impl Service {
                 .find(|(pid, _)| *pid == run.pid)
                 .map(|(_, owner)| (run, owner))
         })?;
-        let name = match owner {
+        let name = self.owner_title(owner).await;
+        Some(HostNoticeRun {
+            pid: run.pid,
+            name: name
+                .filter(|name| !name.trim().is_empty())
+                .unwrap_or_else(|| run.program.clone()),
+            memory_bytes: run.memory_bytes,
+        })
+    }
+
+    /// The title of the thread or plan an agent run works for.
+    pub(crate) async fn owner_title(&self, owner: &RunOwner) -> Option<String> {
+        match owner {
             RunOwner::Chat(id) => match id.parse::<ChatId>() {
                 Ok(id) => self
                     .store
@@ -271,14 +283,7 @@ impl Service {
                 },
                 Err(_) => None,
             },
-        };
-        Some(HostNoticeRun {
-            pid: run.pid,
-            name: name
-                .filter(|name| !name.trim().is_empty())
-                .unwrap_or_else(|| run.program.clone()),
-            memory_bytes: run.memory_bytes,
-        })
+        }
     }
 
     /// Cancel what the agent CLI `pid` works for, the way its own screen stops it.

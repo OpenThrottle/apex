@@ -4,8 +4,11 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
+use ot_trace::Ending;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
+use tracing::Instrument as _;
+use tracing::field::Empty;
 use uuid::Uuid;
 
 use crate::{Job, Jobs, JobsError, KindFilter, Lease};
@@ -170,8 +173,26 @@ impl<H: Handler> Worker<H> {
         tracing::info!(%job_id, kind = %lease.job.kind, attempt = lease.job.attempts, "job claimed");
         let cancel = CancellationToken::new();
         let heartbeat = tokio::spawn(heartbeat(self.jobs.clone(), lease.clone(), cancel.clone()));
-        let outcome = self.handler.handle(lease.job.clone(), cancel).await;
+        let ending = Ending::new(tracing::info_span!(
+            "job",
+            job.kind = %lease.job.kind,
+            job.attempt = lease.job.attempts,
+            outcome = Empty,
+            error_code = Empty,
+        ));
+        let outcome = self
+            .handler
+            .handle(lease.job.clone(), cancel.clone())
+            .instrument(ending.span().clone())
+            .await;
         heartbeat.abort();
+        // A handler whose lease was lost stopped early, whatever it returned.
+        match &outcome {
+            _ if cancel.is_cancelled() => ending.cancelled(),
+            Ok(()) => ending.ok(),
+            Err(err) if err.retryable => ending.error("retryable"),
+            Err(_) => ending.error("fatal"),
+        }
 
         let settled: Result<bool, JobsError> = match &outcome {
             Ok(()) => self.jobs.complete(&lease).await,

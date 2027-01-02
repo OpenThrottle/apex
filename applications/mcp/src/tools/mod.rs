@@ -7,6 +7,7 @@ mod chats;
 mod delegate;
 mod delegate_loops;
 mod events;
+mod feedback;
 mod issues;
 mod load;
 mod machine;
@@ -32,6 +33,7 @@ mod themes;
 mod threads;
 mod visuals;
 
+pub(crate) use feedback::{NAME as FEEDBACK_TOOL, listed as feedback_listed};
 pub(crate) use visuals::render_html_to_stdout;
 
 use crate::support::ToolDef;
@@ -54,6 +56,7 @@ const MODULES: &[(Option<Toolset>, Module)] = &[
     (None, system::tools),
     (None, load::tools),
     (None, secrets::tools),
+    (None, feedback::tools),
     (None, visuals::tools),
     (Some(Toolset::Issues), issues::tools),
     (Some(Toolset::Projects), projects::tools),

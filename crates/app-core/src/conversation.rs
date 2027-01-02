@@ -1024,6 +1024,8 @@ pub const REMOVED_CAPTURE_LABEL: &str = "Recording removed by the retention sett
 /// The conversation with its composer, ready to draw.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChatView {
+    /// The thread's agent feedback reports, oldest first (plan 01a2d21b).
+    pub agent_feedback: Vec<crate::agent_feedback::AgentFeedbackThreadCard>,
     /// What Edit from here hid, while Undo can still bring it back.
     pub edit_undo: Option<EditUndoView>,
     /// The thread's goal, for the strip above the composer.
@@ -5895,6 +5897,7 @@ impl ConversationScreen {
             announcement: self.announcer.text(),
         });
         ChatView {
+            agent_feedback: Vec::new(),
             missing: None,
             side_chat_of: None,
             add_to_chat: None,

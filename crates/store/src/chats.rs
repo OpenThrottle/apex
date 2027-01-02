@@ -3498,6 +3498,25 @@ impl Store {
         }))
     }
 
+    /// One entry per running turn: when the oldest card it still waits on was raised, or `None`
+    /// while it waits on none. A native subagent's turn is left out: its parent's turn covers it.
+    pub async fn running_turns_waiting_since(&self) -> Result<Vec<Option<UnixMillis>>, StoreError> {
+        let rows = sqlx::query!(
+            r#"SELECT MIN(r.requested_at) AS "since?: i64"
+               FROM chat_turns t
+               JOIN chats c ON c.id = t.chat_id AND c.native_subagent = 0
+               LEFT JOIN chat_permission_requests r ON r.turn_id = t.id AND r.decision IS NULL
+               WHERE t.status = 'RUNNING'
+               GROUP BY t.id"#,
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|row| row.since.map(UnixMillis))
+            .collect())
+    }
+
     pub async fn chat_is_running(&self, id: ChatId) -> Result<bool, StoreError> {
         let mut conn = self.pool.acquire().await?;
         chat_running_in(&mut conn, &id.to_string()).await

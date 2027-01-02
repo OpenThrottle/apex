@@ -13,6 +13,7 @@ mod dev_app;
 mod device_server;
 #[cfg(all(test, unix))]
 mod install_script;
+mod licenses;
 mod local_signing;
 mod nightly;
 mod package;
@@ -131,6 +132,12 @@ enum Command {
     /// Generate the design tokens into CSS and Swift.
     Tokens {
         /// Fail if a generated file is out of date instead of writing it.
+        #[arg(long)]
+        check: bool,
+    },
+    /// Collect the licence of everything apex ships into the committed file app-core embeds.
+    Licenses {
+        /// Fail if the committed file is out of date instead of writing it.
         #[arg(long)]
         check: bool,
     },
@@ -369,6 +376,7 @@ fn main() -> anyhow::Result<()> {
         Command::Codegen { check } => codegen::run(&root, Mode::from_check(check)),
         Command::SqlxPrepare { check } => sqlx_prepare::run(&root, Mode::from_check(check)),
         Command::Tokens { check } => tokens::run(&root, Mode::from_check(check)),
+        Command::Licenses { check } => licenses::run(&root, Mode::from_check(check)),
         Command::AppIcon { check } => app_icon::run(&root, Mode::from_check(check)),
         Command::DeviceServer => device_server::run(&root),
         Command::PortPalettes { monorepo } => port_palettes::run(&root, &monorepo),

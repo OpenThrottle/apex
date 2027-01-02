@@ -25,6 +25,10 @@ pub(crate) struct HostState {
     sampler: Mutex<Sampler>,
     latest: Mutex<Option<(Instant, HostStats)>>,
     asked_at: Mutex<Option<Instant>>,
+    /// The last day of readings (`diagnostics.history`).
+    pub(crate) history: Mutex<crate::diagnostics::History>,
+    /// For `diagnostics.processes`.
+    pub(crate) processes: Mutex<ot_host::ProcessTable>,
     /// The host health conditions, and the notices they raised.
     pub(crate) board: Mutex<crate::host_notices::Board>,
     pub(crate) notices: watch::Sender<Vec<HostNotice>>,
@@ -72,6 +76,9 @@ impl HostState {
             })
             .collect();
         let stats = self.sampler.lock().ok()?.sample(data_dir, worktrees, &runs);
+        if let Ok(mut history) = self.history.lock() {
+            history.push(&stats);
+        }
         if let Ok(mut latest) = self.latest.lock() {
             *latest = Some((Instant::now(), stats.clone()));
         }

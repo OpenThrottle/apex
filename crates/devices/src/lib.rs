@@ -50,6 +50,8 @@ pub use input::{Button, Input, Key, Modifiers, Rotation, TouchPhase};
 pub use machines::{DeviceHosts, Machine};
 pub use ot_ssh::Target;
 pub use remote::{Check, Reached};
-pub use run::{BoxFuture, Connection, Invocation, Output, Runner, Started, SystemRunner, ToolFile};
+pub use run::{
+    BoxFuture, Connection, Invocation, Output, Runner, Started, SystemRunner, ToolFile, tool_pids,
+};
 pub use screen::{Frame, FrameSize, Screen, Viewer};
 pub use simulator::{SIMULATOR_HELPER_ARG, simulator_helper};

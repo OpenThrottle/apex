@@ -126,6 +126,11 @@ pub enum SettingsPage {
     Storage,
     /// The version, the release track and installing an update (plan 01a2a1c2).
     Updates,
+    /// The licences of everything shipped (plan 01a2d21b): opened from Updates and ⌘K, not
+    /// listed.
+    Licenses,
+    /// The machine's load, `otd`'s processes, its failures, log and traces (plan 01a2d21b).
+    Diagnostics,
 }
 
 /// A heading the Settings sidebar lists pages under. The order of [`SettingsGroup::ALL`] is the
@@ -177,14 +182,14 @@ impl SettingsGroup {
     pub fn pages(self) -> Vec<SettingsPage> {
         SettingsPage::ALL
             .into_iter()
-            .filter(|page| page.group() == self)
+            .filter(|page| page.group() == self && page.listed_as() == *page)
             .collect()
     }
 }
 
 impl SettingsPage {
     /// Every page, in the order they are listed: by group, in each group's order.
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 25] = [
         Self::General,
         Self::Appearance,
         Self::Terminal,
@@ -208,7 +213,19 @@ impl SettingsPage {
         Self::Secrets,
         Self::Storage,
         Self::Updates,
+        Self::Licenses,
+        Self::Diagnostics,
     ];
+
+    /// The page the sidebar and the page picker list this one as: itself, except a page opened
+    /// from another one.
+    #[must_use]
+    pub const fn listed_as(self) -> Self {
+        match self {
+            Self::Licenses => Self::Updates,
+            page => page,
+        }
+    }
 
     /// The group the page is listed under.
     #[must_use]
@@ -231,7 +248,9 @@ impl SettingsPage {
             }
             Self::Automations | Self::Threads => SettingsGroup::Automation,
             Self::PairedDevices | Self::Machines | Self::Secrets => SettingsGroup::Access,
-            Self::Storage | Self::Updates => SettingsGroup::Data,
+            Self::Storage | Self::Updates | Self::Licenses | Self::Diagnostics => {
+                SettingsGroup::Data
+            }
         }
     }
 
@@ -262,6 +281,8 @@ impl SettingsPage {
             Self::Secrets => "Secrets",
             Self::Storage => "Storage",
             Self::Updates => "Updates",
+            Self::Licenses => "Open source licences",
+            Self::Diagnostics => "Diagnostics",
         }
     }
 
@@ -305,6 +326,10 @@ impl SettingsPage {
             Self::Secrets => "Credentials kept in 1Password, and how OpenThrottle reads them.",
             Self::Storage => "What the database and its files take on disk, and how to shrink it.",
             Self::Updates => "The version you run, the release track, and installing an update.",
+            Self::Licenses => "Everything OpenThrottle ships, and the licence of each.",
+            Self::Diagnostics => {
+                "What OpenThrottle is running, what failed, its log and where its traces go."
+            }
             Self::Machines => {
                 "Other computers this one is linked to, to start threads there and read them."
             }
@@ -347,6 +372,8 @@ impl SettingsPage {
             Self::Secrets => "secrets",
             Self::Storage => "storage",
             Self::Updates => "updates",
+            Self::Licenses => "licenses",
+            Self::Diagnostics => "diagnostics",
         }
     }
 
@@ -364,6 +391,7 @@ impl SettingsPage {
             "mcp-servers" | "skills" => Self::Mcp,
             "shell" => Self::Terminal,
             "1password" => Self::Secrets,
+            "licences" => Self::Licenses,
             "scheduled-runs" | "scheduled-worktrees" | "wake" | "notifications" => {
                 Self::Automations
             }
@@ -391,7 +419,7 @@ impl SettingsPage {
             group: self.group(),
             label: self.label().to_owned(),
             description: self.description().to_owned(),
-            selected: self == selected,
+            selected: self == selected.listed_as(),
         }
     }
 
@@ -402,6 +430,7 @@ impl SettingsPage {
         Self::ALL
             .into_iter()
             .filter(|page| snap_shots || *page != Self::SnapShots)
+            .filter(|page| page.listed_as() == *page)
             .map(|page| page.entry(selected))
             .collect()
     }
@@ -714,6 +743,7 @@ pub enum Event {
         message: Option<String>,
     },
     /// The daemon said how "keep this Mac awake" stands.
+    Power(crate::power_settings::Event),
     KeepAwakeLoaded(KeepAwakeSetting),
     KeepAwakeFailed {
         message: Option<String>,
@@ -767,9 +797,12 @@ pub enum Event {
     /// Something in the automation-run worktrees list under it.
     AutomationWorktrees(automation_worktrees::Event),
     Storage(crate::storage::Event),
+    Diagnostics(crate::diagnostics::Event),
+    AgentFeedback(crate::agent_feedback::Event),
     /// How many automations may run at once (Automations page).
     AutomationLimit(crate::automation_limit::Event),
     Updates(crate::updates::Event),
+    Licenses(crate::licenses::Event),
     /// Something in the MCP servers section.
     Mcp(mcp_settings::Event),
     /// Something in the Agents page's background text section (plan 01a23a7f).
@@ -1066,7 +1099,7 @@ pub struct WakeView {
 }
 
 /// What the keep-awake setting does, costs and leaves alone, shown under its title.
-const KEEP_AWAKE_EXPLANATION: &str = "While OpenThrottle is running, this Mac does not go to sleep, turn off its display or lock when idle. It uses more battery, and anyone nearby can use the Mac while you are away. Closing the lid, locking it yourself or a lock set by your administrator still works.";
+const KEEP_AWAKE_EXPLANATION: &str = "All the time OpenThrottle is running, working or not, this Mac does not go to sleep, turn off its display or lock when idle. It uses more battery, and anyone nearby can use the Mac while you are away. Closing the lid, locking it yourself or a lock set by your administrator still works.";
 
 /// The "Keep this Mac awake" switch (General page).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1436,6 +1469,8 @@ pub struct SettingsView {
     pub automation_limit: Option<crate::automation_limit::AutomationLimitView>,
     /// Keeping the Mac awake while otd runs. `None` on a phone, which cannot change it.
     pub keep_awake: Option<KeepAwakeView>,
+    /// The background activity profile and the hold during chat turns.
+    pub power: Option<crate::power_settings::PowerSettingsView>,
     /// otd's macOS permissions. `None` on a phone, which cannot ask for them.
     pub permissions: Option<PermissionsView>,
     /// Notifying about automation runs on this device. `None` when the app has no notifications.
@@ -1514,6 +1549,11 @@ pub struct SettingsView {
     /// The worktrees automation runs left behind: size, run, dirty or unpushed, and removing them.
     pub automation_worktrees: AutomationWorktreesView,
     pub storage: crate::storage::StorageView,
+    pub diagnostics: crate::diagnostics::DiagnosticsView,
+    /// Settings › Open source licences; empty unless that page is on screen.
+    pub licenses: crate::licenses::LicensesView,
+    /// Settings › Diagnostics' Agent feedback; `None` for a daemon without it.
+    pub agent_feedback: Option<crate::agent_feedback::AgentFeedbackPanelView>,
     pub updates: crate::updates::UpdatesView,
     /// The MCP servers agent runs can use: what is on, where, and how to add and manage them.
     pub mcp: McpSettingsView,
@@ -1633,6 +1673,7 @@ pub struct SettingsScreen {
     wake_error: Option<String>,
     /// What the daemon said about the keep-awake setting; `None` until it has.
     keep_awake: Option<KeepAwakeSetting>,
+    power: crate::power_settings::PowerSettings,
     /// The change in flight: what was asked for.
     keep_awake_change: Option<bool>,
     keep_awake_error: Option<String>,
@@ -1669,8 +1710,12 @@ pub struct SettingsScreen {
     terminal: TerminalSettings,
     automation_worktrees: AutomationWorktrees,
     storage: crate::storage::Storage,
+    diagnostics: crate::diagnostics::Diagnostics,
+    agent_feedback: crate::agent_feedback::AgentFeedbackReports,
+    utc_offset_secs: i32,
     automation_limit: crate::automation_limit::AutomationLimit,
     updates: crate::updates::Updates,
+    licenses: crate::licenses::Licenses,
     mcp: McpSettings,
     textgen: TextGenSettings,
     local_models: LocalModelsSettings,
@@ -1762,6 +1807,7 @@ impl SettingsScreen {
             permission_error: None,
             wake_error: None,
             keep_awake: None,
+            power: Default::default(),
             keep_awake_change: None,
             keep_awake_error: None,
             notify: None,
@@ -1784,8 +1830,12 @@ impl SettingsScreen {
             terminal: TerminalSettings::new(),
             automation_worktrees: AutomationWorktrees::new(),
             storage: crate::storage::Storage::new(),
+            diagnostics: crate::diagnostics::Diagnostics::new(),
+            agent_feedback: Default::default(),
+            utc_offset_secs: 0,
             automation_limit: crate::automation_limit::AutomationLimit::default(),
             updates: crate::updates::Updates::new(),
+            licenses: crate::licenses::Licenses::default(),
             mcp: McpSettings::new(),
             textgen: TextGenSettings::new(),
             local_models: LocalModelsSettings::new(),
@@ -1967,8 +2017,45 @@ impl SettingsScreen {
 
     /// The zone Settings words dates in.
     pub(crate) fn set_utc_offset(&mut self, seconds: i32) {
+        self.utc_offset_secs = seconds;
         self.thread_permissions.set_utc_offset(seconds);
+        self.diagnostics.set_utc_offset(seconds);
         self.set_environments_utc_offset(seconds);
+    }
+
+    /// Whether Settings › Diagnostics is on screen: it reads and follows only then.
+    pub(crate) fn diagnostics_shown(&mut self, shown: bool) -> Vec<Effect> {
+        let mut effects = self.diagnostics.set_shown(shown);
+        effects.extend(self.agent_feedback.set_shown(shown, self.online));
+        effects
+    }
+
+    /// Whether Settings › Open source licences is on screen: it reads its list only then.
+    pub(crate) fn licenses_shown(&mut self, shown: bool) -> Vec<Effect> {
+        self.licenses.set_shown(shown)
+    }
+
+    /// `agentFeedback.list` again: the daemon was reached, or says a report changed.
+    pub(crate) fn reload_agent_feedback(&mut self) -> Vec<Effect> {
+        self.agent_feedback.reload()
+    }
+
+    /// The report cards of a thread.
+    pub(crate) fn agent_feedback_cards(
+        &self,
+        chat: ot_client::domain::ChatId,
+        turns: &std::collections::BTreeSet<String>,
+    ) -> Vec<crate::agent_feedback::AgentFeedbackThreadCard> {
+        self.agent_feedback
+            .thread_cards(chat, turns, self.agent_feedback_drawing())
+    }
+
+    fn agent_feedback_drawing(&self) -> crate::agent_feedback::Drawing<'_> {
+        crate::agent_feedback::Drawing {
+            local: !self.is_remote(),
+            offline_reason: (!self.online).then_some(OFFLINE_REASON),
+            utc_offset_secs: self.utc_offset_secs,
+        }
     }
 
     pub(crate) fn set_worktrees_clock(&mut self, clock: crate::common::Clock) {
@@ -2206,6 +2293,10 @@ impl SettingsScreen {
         self.terminal.set_online(online);
         self.automation_worktrees.set_online(online);
         self.storage.set_online(online);
+        self.diagnostics.set_online(online);
+        if !online {
+            self.agent_feedback.offline();
+        }
         self.automation_limit.set_online(online);
         self.updates.set_online(online);
         self.textgen.set_online(online);
@@ -2226,6 +2317,7 @@ impl SettingsScreen {
             self.busy = false;
             self.phone_busy = false;
             self.keep_awake_change = None;
+            self.power.offline();
             self.agents_refreshing = false;
             self.poll_generation += 1;
             self.requests_generation += 1;
@@ -3101,6 +3193,10 @@ impl SettingsScreen {
                 self.wake_error = message;
                 Vec::new()
             }
+            Event::Power(event) => {
+                let watching = self.showing && self.page == SettingsPage::General;
+                self.power.update(event, self.online, watching, self.poll)
+            }
             Event::KeepAwakeLoaded(state) => {
                 // A refused change stays on show: this read follows it.
                 self.keep_awake = Some(state);
@@ -3294,8 +3390,27 @@ impl SettingsScreen {
             Event::Terminal(event) => self.terminal.update(event),
             Event::AutomationWorktrees(event) => self.automation_worktrees.update(event),
             Event::Storage(event) => self.storage.update(event),
+            Event::Diagnostics(event) => {
+                let jump = matches!(
+                    event,
+                    crate::diagnostics::Event::Input(
+                        crate::diagnostics::DiagnosticsInput::ShowFailure { .. }
+                    )
+                );
+                let local = !self.is_remote();
+                let effects = self.diagnostics.update(event, local);
+                if jump {
+                    self.reveal(&crate::settings_search::setting_key("Logs"));
+                }
+                effects
+            }
+            Event::AgentFeedback(event) => {
+                let local = !self.is_remote();
+                self.agent_feedback.update(event, self.online, local)
+            }
             Event::AutomationLimit(event) => self.automation_limit.update(event),
             Event::Updates(event) => self.updates.update(event),
+            Event::Licenses(event) => self.licenses.update(event),
             Event::TextGen(event) => self.textgen.update(event),
             Event::LocalModels(event) => self.local_models.update(event),
             Event::AgentModels(event) => self.agent_models.update(event),
@@ -3516,6 +3631,8 @@ impl SettingsScreen {
                     self.keep_awake_error = None;
                     effects.push(Effect::LoadKeepAwake);
                 }
+                // The otd's own, so a paired device reads them too.
+                effects.extend(self.power.open());
                 effects
             }
             SettingsPage::Threads => {
@@ -3636,7 +3753,17 @@ impl SettingsScreen {
                 effects
             }
             SettingsPage::Storage => self.storage.update(crate::storage::Event::Opened),
+            // Reads as it comes on screen (`diagnostics_shown`); this is the toolbar's Refresh,
+            // which the model ignores until then.
+            SettingsPage::Diagnostics => {
+                let input = crate::diagnostics::DiagnosticsInput::Refresh;
+                let local = !self.is_remote();
+                self.diagnostics
+                    .update(crate::diagnostics::Event::Input(input), local)
+            }
             SettingsPage::Updates => self.updates.update(crate::updates::Event::Opened),
+            // Reads as it comes on screen (`licenses_shown`), with or without otd.
+            SettingsPage::Licenses => Vec::new(),
             SettingsPage::Machines => {
                 self.machines_generation += 1;
                 self.machines_error = None;
@@ -3832,11 +3959,14 @@ impl SettingsScreen {
         if self.pairing_unavailable.is_some() {
             return None;
         }
+        // Nor where the daemon's machine cannot be kept awake.
+        if self.keep_awake.as_ref().is_some_and(|s| !s.supported) {
+            return None;
+        }
         let (status, tone) = match (self.keep_awake_change, &self.keep_awake) {
             (Some(true), _) => ("Turning on…", Tone::Neutral),
             (Some(false), _) => ("Turning off…", Tone::Neutral),
             (None, None) => ("Checking…", Tone::Neutral),
-            (None, Some(s)) if !s.supported => ("Not available on this platform", Tone::Neutral),
             (None, Some(s)) if !s.enabled => ("Off", Tone::Neutral),
             (None, Some(s)) if s.active => ("On", Tone::Success),
             (None, Some(_)) => ("On, but not working", Tone::Danger),
@@ -3846,13 +3976,9 @@ impl SettingsScreen {
         } else if self.keep_awake_change.is_some() {
             Some("Saving…".to_owned())
         } else {
-            match &self.keep_awake {
-                None => Some("Waiting for the daemon".to_owned()),
-                Some(s) if !s.supported => {
-                    Some("Keeping a computer awake is only possible on macOS".to_owned())
-                }
-                Some(_) => None,
-            }
+            self.keep_awake
+                .is_none()
+                .then(|| "Waiting for the daemon".to_owned())
         };
         let setting = self.keep_awake.as_ref();
         Some(KeepAwakeView {
@@ -4140,6 +4266,7 @@ impl SettingsScreen {
             permissions: self.permissions_view(),
             wake: self.wake_view(),
             keep_awake: self.keep_awake_view(),
+            power: self.power.view((!self.online).then_some(OFFLINE_REASON)),
             notifications: self.notifications_view(),
             open_links_in: self.links.open_links_in,
             agents: self.agents.as_deref().map_or_else(Vec::new, |a| {
@@ -4221,8 +4348,11 @@ impl SettingsScreen {
             terminal: self.terminal.view(),
             automation_worktrees: self.automation_worktrees.view(),
             storage: self.storage.view(!self.is_remote()),
+            diagnostics: self.diagnostics.view(!self.is_remote()),
+            agent_feedback: self.agent_feedback.panel(self.agent_feedback_drawing()),
             automation_limit: (!self.is_remote()).then(|| self.automation_limit.view()),
             updates: self.updates.view(),
+            licenses: self.licenses.view(),
             mcp: self.mcp.view(),
             dictation: dictation_settings::view(
                 self.dictation_available,
@@ -4458,7 +4588,15 @@ mod tests {
         screen.set_online(true);
         assert_eq!(
             open(&mut screen, SettingsPage::General),
-            [Effect::Ping, Effect::LoadPermissions, Effect::LoadKeepAwake]
+            [
+                Effect::Ping,
+                Effect::LoadPermissions,
+                Effect::LoadKeepAwake,
+                Effect::LoadPower {
+                    delay: Duration::ZERO,
+                    generation: 1
+                },
+            ]
         );
         assert_eq!(open(&mut screen, SettingsPage::Appearance), []);
         assert_eq!(
@@ -4842,6 +4980,7 @@ mod tests {
 
     fn keep_awake(enabled: bool, active: bool, error: Option<&str>) -> KeepAwakeSetting {
         KeepAwakeSetting {
+            during_turns: true,
             enabled,
             supported: true,
             active,
@@ -4925,9 +5064,7 @@ mod tests {
 
         let mut elsewhere = online();
         elsewhere.update(Event::KeepAwakeLoaded(KeepAwakeSetting::default()));
-        let unsupported = view(&elsewhere).keep_awake.expect("shown");
-        assert!(!unsupported.can_change && unsupported.change_disabled_reason.is_some());
-        assert_eq!(unsupported.status, "Not available on this platform");
+        assert!(view(&elsewhere).keep_awake.is_none());
         assert_eq!(
             elsewhere.update(Event::KeepAwakeTapped { enabled: true }),
             []
@@ -4936,7 +5073,13 @@ mod tests {
         let mut phone = online();
         phone.set_pairing_unavailable(Some("This app is a phone".to_owned()));
         assert!(view(&phone).keep_awake.is_none());
-        assert!(!open(&mut phone, SettingsPage::General).contains(&Effect::LoadKeepAwake));
+        let effects = open(&mut phone, SettingsPage::General);
+        assert!(!effects.contains(&Effect::LoadKeepAwake));
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, Effect::LoadPower { .. }))
+        );
     }
 
     #[test]
@@ -4998,7 +5141,7 @@ mod tests {
                 ),
                 ("Automation", vec!["Automations", "Threads"]),
                 ("Access", vec!["Paired devices", "Machines", "Secrets"]),
-                ("Data", vec!["Storage", "Updates"]),
+                ("Data", vec!["Storage", "Updates", "Diagnostics"]),
             ]
         );
         // `ALL` is the groups' pages run together, so a flat list reads in the same order.
@@ -5006,7 +5149,11 @@ mod tests {
             .into_iter()
             .flat_map(SettingsGroup::pages)
             .collect();
-        assert_eq!(flat, SettingsPage::ALL);
+        let listed: Vec<_> = SettingsPage::ALL
+            .into_iter()
+            .filter(|page| page.listed_as() == *page)
+            .collect();
+        assert_eq!(flat, listed);
         assert_eq!(SettingsPage::ALL[0], SettingsPage::default());
     }
 
@@ -5180,7 +5327,11 @@ mod tests {
         let view = view(&screen);
         assert_eq!(view.page, SettingsPage::Mcp);
         let pages: Vec<_> = view.pages.iter().map(|e| e.page).collect();
-        assert_eq!(pages, SettingsPage::ALL);
+        let listed: Vec<_> = SettingsPage::ALL
+            .into_iter()
+            .filter(|page| page.listed_as() == *page)
+            .collect();
+        assert_eq!(pages, listed);
         let selected: Vec<_> = view.pages.iter().filter(|e| e.selected).collect();
         assert_eq!(selected.len(), 1);
         assert_eq!(selected[0].page, SettingsPage::Mcp);

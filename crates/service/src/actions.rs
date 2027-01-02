@@ -110,6 +110,19 @@ impl Terminals {
         summary_of(info, meta)
     }
 
+    /// The running terminal whose process is `pid`, with its kind and the title it was started
+    /// with: never its command line or the title its program set.
+    pub(crate) fn by_pid(&self, pid: u32) -> Option<(Terminal, TerminalKind, Option<String>)> {
+        let terminal = self.registry.find_pid(pid)?;
+        let meta = self.meta().get(terminal.id().as_str()).cloned();
+        let kind = match &meta {
+            Some(meta) => meta.kind,
+            None if terminal.is_interactive() => TerminalKind::Shell,
+            None => TerminalKind::Action,
+        };
+        Some((terminal, kind, meta.map(|meta| meta.title)))
+    }
+
     pub(crate) fn summarize(&self, terminal: &Terminal) -> TerminalSummary {
         self.summary(&TerminalInfo::from(terminal))
     }

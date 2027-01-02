@@ -30,10 +30,10 @@ use crate::usage_prices::{ModelPrices, open_prices};
 /// again under a hairline or dot that moved, and a hole stays (`verify-app usage-hover-dark`). Most
 /// likely it keeps the area to repaint in the SVG's own units, in steps of 1/64, where so thin a
 /// strip becomes empty; a `transform` inside the SVG would then bring the holes back.
-const VIEW: f64 = 1000.0;
+pub(crate) const VIEW: f64 = 1000.0;
 
 /// SVG path data for plain chart commands, from the unit viewport to the `viewBox`.
-fn path_data(commands: &[PathCommand]) -> String {
+pub(crate) fn path_data(commands: &[PathCommand]) -> String {
     let mut d = String::new();
     for command in commands {
         let _ = match command {

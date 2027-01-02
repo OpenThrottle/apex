@@ -8,6 +8,7 @@ use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 
+use crate::GitSpan;
 use crate::{Git, GitError};
 
 /// How far along git says a clone is. Parsed from one line of `git clone --progress`.
@@ -117,16 +118,23 @@ pub async fn clone(
         .stderr(Stdio::piped())
         .kill_on_drop(true);
     batch_mode_ssh(&mut command);
-    let mut child = command.spawn().map_err(|source| {
-        CloneError::Git(GitError::Spawn {
-            program: git.program().to_string_lossy().into_owned(),
-            source,
-        })
-    })?;
-    let mut stderr = child
-        .stderr
-        .take()
-        .ok_or_else(|| CloneError::Git(GitError::Failed("git clone had no stderr".to_owned())))?;
+    let span = GitSpan::new(&["clone"]);
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(source) => {
+            span.failed("spawn");
+            return Err(CloneError::Git(GitError::Spawn {
+                program: git.program().to_string_lossy().into_owned(),
+                source,
+            }));
+        }
+    };
+    let Some(mut stderr) = child.stderr.take() else {
+        span.failed("io");
+        return Err(CloneError::Git(GitError::Failed(
+            "git clone had no stderr".to_owned(),
+        )));
+    };
     let mut all = Vec::new();
     let mut pending = String::new();
     let mut chunk = [0u8; 4096];
@@ -139,7 +147,13 @@ pub async fn clone(
                 return Err(CloneError::Cancelled);
             }
         };
-        let read = read.map_err(|err| CloneError::Git(GitError::Failed(err.to_string())))?;
+        let read = match read {
+            Ok(read) => read,
+            Err(err) => {
+                span.failed("io");
+                return Err(CloneError::Git(GitError::Failed(err.to_string())));
+            }
+        };
         if read == 0 {
             break;
         }
@@ -157,13 +171,21 @@ pub async fn clone(
         on_progress(progress);
     }
     let status = tokio::select! {
-        status = child.wait() => status.map_err(|err| CloneError::Git(GitError::Failed(err.to_string())))?,
+        status = child.wait() => status,
         () = cancel.cancelled() => {
             let _ = child.start_kill();
             let _ = child.wait().await;
             return Err(CloneError::Cancelled);
         }
     };
+    let status = match status {
+        Ok(status) => status,
+        Err(err) => {
+            span.failed("io");
+            return Err(CloneError::Git(GitError::Failed(err.to_string())));
+        }
+    };
+    span.exited(status, false);
     if status.success() {
         return Ok(());
     }

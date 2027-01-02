@@ -982,6 +982,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "const-hex"
+version = "1.20.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dec64a10a1f3012c9950a1759c99e09444a61087441a9b1ced0039c21365f859"
+dependencies = [
+ "cfg-if",
+ "cpufeatures 0.3.1",
+ "proptest",
+ "serde_core",
+]
+
+[[package]]
 name = "const-oid"
 version = "0.9.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1133,6 +1145,12 @@ dependencies = [
  "core-foundation",
  "libc",
 ]
+
+[[package]]
+name = "core_detect"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7f8f80099a98041a3d1622845c271458a2d73e688351bf3cb999266764b81d48"
 
 [[package]]
 name = "cpufeatures"
@@ -5162,6 +5180,80 @@ dependencies = [
 ]
 
 [[package]]
+name = "opentelemetry"
+version = "0.33.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8c1f1a6ac9c875a4941e4c7c085b61e8f4daa326de03b4701768c3491a6ad9ee"
+dependencies = [
+ "futures-core",
+ "futures-sink",
+ "js-sys",
+ "pin-project-lite",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "opentelemetry-http"
+version = "0.33.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "302249bd8ee804789faaa7b5b2cbf79bc61cb864714079c644e3828af5b7e811"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "http",
+ "opentelemetry",
+ "reqwest",
+]
+
+[[package]]
+name = "opentelemetry-otlp"
+version = "0.33.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0756af24841e367128ef31c831999937b8b5c5197d47914590d8f4e2e88c2e1a"
+dependencies = [
+ "http",
+ "httpdate",
+ "opentelemetry",
+ "opentelemetry-http",
+ "opentelemetry-proto",
+ "opentelemetry_sdk",
+ "prost",
+ "reqwest",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "opentelemetry-proto"
+version = "0.33.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d576f5dddc3299341bcd85a04be17b2564844c0c9563214f02d85f2524d1afae"
+dependencies = [
+ "base64 0.22.1",
+ "const-hex",
+ "opentelemetry",
+ "opentelemetry_sdk",
+ "prost",
+ "serde",
+]
+
+[[package]]
+name = "opentelemetry_sdk"
+version = "0.33.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "372a912db2974d1990207006fd0e3aa0ef3fd4ad3be43c65cfaadf2206866061"
+dependencies = [
+ "futures-channel",
+ "futures-executor",
+ "futures-util",
+ "opentelemetry",
+ "percent-encoding",
+ "portable-atomic",
+ "rand 0.9.5",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "option-ext"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5183,6 +5275,7 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "clap",
+ "form_urlencoded",
  "nix 0.31.4",
  "ot-agents",
  "ot-client",
@@ -5191,6 +5284,7 @@ dependencies = [
  "ot-import",
  "ot-permissions",
  "ot-themes",
+ "ot-trace",
  "ot-triage",
  "qrcode",
  "serde",
@@ -5212,6 +5306,7 @@ dependencies = [
  "ot-api",
  "ot-automation",
  "ot-guard",
+ "ot-trace",
  "regex",
  "rustix",
  "security-framework",
@@ -5273,6 +5368,7 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
+ "flate2",
  "futures-util",
  "jiff",
  "ot-api",
@@ -5338,6 +5434,7 @@ dependencies = [
  "ot-jobs",
  "ot-store",
  "ot-textgen",
+ "ot-trace",
  "reqwest",
  "rustls",
  "serde",
@@ -5492,6 +5589,7 @@ dependencies = [
  "nix 0.31.4",
  "ot-automation",
  "ot-domain",
+ "ot-trace",
  "serde_json",
  "sha1 0.10.7",
  "sha2 0.10.9",
@@ -5567,6 +5665,7 @@ dependencies = [
  "anyhow",
  "ot-api",
  "ot-store",
+ "ot-trace",
  "serde_json",
  "sqlx",
  "tempfile",
@@ -5593,6 +5692,7 @@ dependencies = [
  "ot-search",
  "ot-store",
  "ot-textgen",
+ "ot-trace",
  "reqwest",
  "rustls",
  "rustls-platform-verifier",
@@ -5690,6 +5790,7 @@ name = "ot-power"
 version = "0.0.0"
 dependencies = [
  "core-foundation",
+ "objc2-foundation",
  "thiserror 2.0.21",
 ]
 
@@ -5717,6 +5818,7 @@ dependencies = [
  "ot-api",
  "ot-markdown",
  "ot-store",
+ "ot-trace",
  "serde",
  "serde_json",
  "sqlx",
@@ -5773,6 +5875,7 @@ dependencies = [
  "ot-terminal",
  "ot-textgen",
  "ot-themes",
+ "ot-trace",
  "ot-triage",
  "ot-update",
  "ot-usage",
@@ -5796,6 +5899,7 @@ dependencies = [
  "tokio-util",
  "tower",
  "tracing",
+ "tracing-subscriber",
  "url",
 ]
 
@@ -5885,6 +5989,7 @@ dependencies = [
  "ot-api",
  "ot-git",
  "ot-oauth",
+ "ot-trace",
  "reqwest",
  "serde",
  "serde_json",
@@ -5907,6 +6012,20 @@ dependencies = [
 [[package]]
 name = "ot-toast"
 version = "0.0.0"
+
+[[package]]
+name = "ot-trace"
+version = "0.0.0"
+dependencies = [
+ "getrandom 0.3.4",
+ "jiff",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tracing",
+ "tracing-appender",
+ "tracing-subscriber",
+]
 
 [[package]]
 name = "ot-triage"
@@ -6009,7 +6128,11 @@ dependencies = [
  "anyhow",
  "base64 0.22.1",
  "clap",
+ "futures-executor",
  "futures-util",
+ "opentelemetry",
+ "opentelemetry-otlp",
+ "opentelemetry_sdk",
  "ot-agents",
  "ot-api",
  "ot-app-core",
@@ -6019,9 +6142,11 @@ dependencies = [
  "ot-relay-wire",
  "ot-service",
  "ot-ssh",
+ "ot-trace",
  "reqwest",
  "ring",
  "rustls",
+ "rustls-platform-verifier",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
@@ -6659,6 +6784,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "proptest"
+version = "1.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b8530004ccb15eae51c7e40009fbe317f341f804db54dc033eec1c50be28cfa0"
+dependencies = [
+ "bitflags 2.13.2",
+ "chacha20 0.10.2",
+ "core_detect",
+ "num-traits",
+ "rand 0.10.4",
+ "rand_xorshift",
+ "regex-syntax",
+ "unarray",
+]
+
+[[package]]
 name = "prost"
 version = "0.14.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6893,6 +7034,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rand_xorshift"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "60aa6af80be32871323012e02e6e65f8a7cc7890931ae421d217ad8fe0df2ccf"
+dependencies = [
+ "rand_core 0.10.1",
+]
+
+[[package]]
 name = "rapidhash"
 version = "4.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7118,7 +7268,9 @@ checksum = "16a1cfa75cc186dd73d5818e510e042e40927bccc9c236b061cea97e1eb08029"
 dependencies = [
  "base64 0.23.1",
  "bytes",
+ "futures-channel",
  "futures-core",
+ "futures-util",
  "http",
  "http-body",
  "http-body-util",
@@ -9282,6 +9434,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "unarray"
+version = "0.1.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eaea85b334db583fe3274d12b4cd1880032beab409c0d774be044d4480ab9a94"
+
+[[package]]
 name = "unicase"
 version = "2.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10592,6 +10750,7 @@ dependencies = [
  "anyhow",
  "cargo_metadata",
  "clap",
+ "flate2",
  "nix 0.31.4",
  "ot-design-tokens",
  "rustc-demangle",

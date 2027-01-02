@@ -41,6 +41,7 @@ use tower::Service as _;
 use crate::cut::Cut;
 use crate::pairing::Endpoint;
 use crate::phone::Started;
+use crate::rpc_trace;
 use crate::tls::{TlsError, TlsIdentity, load_or_create};
 use crate::{Caller, Service};
 
@@ -353,6 +354,11 @@ where
             (methods.clone(), conn_stop.clone(), conn_handle.clone());
         async move {
             let request = request.map(HttpBody::new);
+            let caller = if request.uri().path() == AGENT_PATH {
+                Caller::LEGACY_AGENT
+            } else {
+                Caller::Local
+            };
             let chosen = if request.uri().path() == AGENT_PATH {
                 match agent_methods(&methods, bearer_token(&request), conn_handle).await {
                     Ok(chosen) => chosen,
@@ -363,6 +369,7 @@ where
             };
             let mut service = Server::builder()
                 .set_config(message_limits(ServerConfig::builder()).build())
+                .set_rpc_middleware(rpc_trace::middleware(&chosen, caller))
                 .to_service_builder()
                 .build(chosen, conn_stop);
             match service.call(request).await {
@@ -671,6 +678,7 @@ impl TcpRouter {
         };
         let mut service = Server::builder()
             .set_config(message_limits(ServerConfig::builder()).ws_only().build())
+            .set_rpc_middleware(rpc_trace::middleware(&methods, caller))
             .to_service_builder()
             .build(methods, self.conn_stop.clone());
         match service.call(request).await {

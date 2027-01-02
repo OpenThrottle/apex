@@ -52,6 +52,7 @@ ot-store.workspace = true
 ot-terminal.workspace = true
 ot-textgen.workspace = true
 ot-themes.workspace = true
+ot-trace.workspace = true
 ot-triage.workspace = true
 ot-usage.workspace = true
 rcgen.workspace = true
@@ -77,6 +78,9 @@ url.workspace = true
 nix.workspace = true
 
 [dev-dependencies]
+tracing-subscriber.workspace = true
+# The paused clock, for the background loops' pacing tests.
+tokio = { workspace = true, features = ["test-util"] }
 anyhow.workspace = true
 sqlx.workspace = true
 tempfile.workspace = true

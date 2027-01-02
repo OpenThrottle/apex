@@ -67,6 +67,7 @@ const CORE: &[&str] = &[
     "check_visual",
     "show_visual",
     "request_secret",
+    "send_feedback",
 ];
 
 /// Each optional set's tools, by its `--toolsets` name.

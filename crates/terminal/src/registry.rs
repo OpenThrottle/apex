@@ -124,6 +124,12 @@ impl TerminalRegistry {
             .cloned()
     }
 
+    /// The running terminal whose process is `pid`.
+    #[must_use]
+    pub fn find_pid(&self, pid: u32) -> Option<Terminal> {
+        self.lock().iter().find(|t| t.pid() == Some(pid)).cloned()
+    }
+
     /// A terminal by id.
     #[must_use]
     pub fn get(&self, id: &TerminalId) -> Option<Terminal> {

@@ -126,6 +126,36 @@ pub trait Runner: Send + Sync {
     }
 }
 
+/// The pids of the tools started and still held.
+static LIVE: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
+
+/// The processes [`SystemRunner`] started and still holds (`diagnostics.processes`). A command
+/// run to its answer is not among them.
+#[must_use]
+pub fn tool_pids() -> Vec<u32> {
+    LIVE.lock().map(|live| live.clone()).unwrap_or_default()
+}
+
+/// Lists a tool in [`tool_pids`] until it is dropped.
+struct Listed(Option<u32>);
+
+impl Listed {
+    fn new(pid: Option<u32>) -> Self {
+        if let (Some(pid), Ok(mut live)) = (pid, LIVE.lock()) {
+            live.push(pid);
+        }
+        Self(pid)
+    }
+}
+
+impl Drop for Listed {
+    fn drop(&mut self) {
+        if let Ok(mut live) = LIVE.lock() {
+            live.retain(|pid| Some(*pid) != self.0);
+        }
+    }
+}
+
 /// Runs the real tools. Needs a tokio runtime.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SystemRunner;
@@ -176,8 +206,10 @@ impl Runner for SystemRunner {
         // A group of its own, so stopping `otd` does not take the device down with it.
         #[cfg(unix)]
         command.process_group(0);
+        let child = command.spawn()?;
         Ok(Box::new(Process {
-            child: command.spawn()?,
+            _listed: Listed::new(child.id()),
+            child,
             log,
         }))
     }
@@ -196,12 +228,17 @@ impl Runner for SystemRunner {
         Ok(Connection {
             input: Box::new(input),
             output: Box::new(output),
-            process: Box::new(Process { child, log }),
+            process: Box::new(Process {
+                _listed: Listed::new(child.id()),
+                child,
+                log,
+            }),
         })
     }
 }
 
 struct Process {
+    _listed: Listed,
     child: tokio::process::Child,
     log: std::fs::File,
 }

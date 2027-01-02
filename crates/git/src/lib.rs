@@ -14,6 +14,7 @@ mod diff;
 mod fast_clone;
 mod files;
 mod git;
+mod git_span;
 mod inspect;
 mod log;
 pub mod loop_config;
@@ -43,6 +44,7 @@ pub use diff::{
 pub use fast_clone::{WORKTREE_CACHE_UNUSED, unused_worktree_caches};
 pub use files::{FileList, ignored_paths, list_files};
 pub use git::{Git, GitError, GitOutput};
+pub use git_span::GitSpan;
 pub use inspect::{
     current_branch, default_branch, has_unpushed, is_ancestor, is_dirty, main_checkout, origin_url,
     remote_tracking_copies, submodule_paths, toplevel,

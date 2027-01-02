@@ -434,6 +434,12 @@ impl Terminal {
         Ok(Self { inner })
     }
 
+    /// The pid of what the terminal runs, until it exits.
+    #[must_use]
+    pub fn pid(&self) -> Option<u32> {
+        self.inner.pid.filter(|_| self.is_running())
+    }
+
     /// The terminal's id.
     #[must_use]
     pub fn id(&self) -> &TerminalId {

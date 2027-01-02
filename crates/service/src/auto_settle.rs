@@ -33,6 +33,7 @@ use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 use crate::Service;
+use crate::background::Background;
 
 /// The most chats one pass looks at; the rest wait for the next pass.
 const PASS_LIMIT: u32 = 500;
@@ -52,10 +53,14 @@ impl Service {
     pub(crate) async fn auto_settle_loop(&self, mut shutdown: watch::Receiver<bool>) {
         let tiny = Duration::from_millis(1);
         let mut idle = tokio::time::interval(self.config.auto_settle_idle_every.max(tiny));
-        let mut prs = tokio::time::interval(self.config.auto_settle_pr_every.max(tiny));
+        let mut prs = self.pace(
+            Background::SettledPullRequests,
+            self.config.auto_settle_pr_every,
+            Duration::ZERO,
+        );
         idle.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        prs.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        // An interval's first tick is immediate: that is the pass at startup.
+        // An interval's first tick is immediate, as is the pull request pace's first: the passes at
+        // startup.
         while !*shutdown.borrow() {
             tokio::select! {
                 _ = idle.tick() => {
@@ -63,7 +68,7 @@ impl Service {
                         tracing::warn!(%err, "the idle auto-settle pass failed");
                     }
                 }
-                _ = prs.tick() => { self.auto_settle_merged().await; }
+                () = prs.due() => { self.auto_settle_merged().await; }
                 _ = shutdown.changed() => {}
             }
         }

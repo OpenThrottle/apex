@@ -849,7 +849,7 @@ const SCENARIOS: &[Scenario] = &[
         script: "sleep:1000,newtab,sleep:800,tab:settings,sleep:1500,settingspage:appearance,sleep:1000,reveal:[data-row=ap-panels],panelms:400,sleep:500,\
                  shot:setting,selecttab:1,sleep:1000,closetab:2,sleep:800,\
                  panelwatch,plandetails,sleep:900,panelslid:1,shot:plan-details-closed,plandetails,sleep:900,panelslid:2,\
-                 tab:chats,sleep:1000,chat:Fixture thread,sleep:2000,newterm,sleep:4000,\
+                 tab:chats,sleep:1000,chat:Fixture thread,sleep:2000,newterm,sleep:4000,termtoggle,sleep:800,\
                  termsend:clear; perl -E '$|=1;$SIG{WINCH}=sub{say \"resize \".++$n};sleep 9 while 1'\\n,sleep:1500,\
                  panelwatch,sidebar:hide,sleep:900,panelslid:1,shot:sidebar-hidden,\
                  sidebar:show,sleep:900,panelslid:2,termtoggle,sleep:900,panelslid:3,shot:terminal-hidden,\
@@ -1921,6 +1921,58 @@ const SCENARIOS: &[Scenario] = &[
                  keepawake,sleep:2000,shot:off-again",
     },
     Scenario {
+        name: "power",
+        about: "Settings › General's Power section: Keep this Mac awake beside Keep awake while agents work and the Background activity profiles with the state now; the switch turned off, Battery saver and then Performance chosen, then the search for battery",
+        open_task: false,
+        open_plan: false,
+        window: Some("1100x1100"),
+        remote: false,
+        bundled: false,
+        script: "tab:settings,sleep:1500,settingspage:general,sleep:2000,reveal:[data-row=general-keep-awake],sleep:800,shot:power,\
+                 turnsawake,sleep:1500,shot:turns-off,powerprofile:batterySaver,sleep:2500,reveal:[data-row=general-background-activity],sleep:500,shot:battery-saver,\
+                 powerprofile:performance,sleep:2000,shot:performance,settingssearch:battery,sleep:1200,shot:search-battery",
+    },
+    Scenario {
+        name: "diagnostics",
+        about: "Settings › Diagnostics beside an open terminal: the Privacy note, the resource charts, otd's processes \
+                with Stop asking first and naming what it stops, recent failures and one opened in the \
+                log, the live log paused, the traces and the export address",
+        open_task: false,
+        open_plan: false,
+        window: Some("1100x1000"),
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:Fixture thread,sleep:1000,newterm,sleep:4000,termtoggle,sleep:800,\
+                 tab:settings,sleep:800,settingspage:diagnostics,sleep:12000,shot:resources,\
+                 reveal:[data-setting=setting-privacy],sleep:800,shot:privacy,\
+                 diagnostics:stop=1,sleep:800,shot:stop-asks,diagnostics:cancelstop,sleep:500,\
+                 reveal:[data-setting=setting-recent-failures],sleep:800,shot:failures,\
+                 diagnostics:logfailure,sleep:1500,shot:failure-lines,diagnostics:pause,sleep:800,shot:paused,\
+                 reveal:[data-setting=setting-traces],sleep:800,shot:traces,\
+                 diagnostics:url=http://127.0.0.1:9,sleep:2000,diagnostics:test,sleep:7000,\
+                 reveal:[data-setting=setting-opentelemetry-export],sleep:800,shot:export",
+    },
+    Scenario {
+        name: "agent-feedback",
+        about: "agents' reports about OpenThrottle on the fake forge: two cards in the thread that made them, one filed there, \
+                then Settings › Diagnostics' Agent feedback with a third from the command line, one declined there, the third \
+                failing to file while signed out with Retry, and the thread showing both answers",
+        open_task: false,
+        open_plan: false,
+        window: Some("1100x1000"),
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:{feedbackchat},sleep:4000,shot:cards,\
+                 agentfeedback:file=1,sleep:3000,shot:filed,\
+                 tab:settings,sleep:800,settingspage:diagnostics,sleep:4000,\
+                 reveal:[data-setting=setting-agent-feedback],sleep:1000,shot:settings,\
+                 agentfeedback:decline=2,sleep:2000,shot:declined,\
+                 daemon:stop,sleep:2500,daemon:start,sleep:6000,\
+                 reveal:[data-setting=setting-agent-feedback],sleep:800,agentfeedback:file=1,sleep:3000,\
+                 reveal:[data-setting=setting-agent-feedback],sleep:800,shot:failed,\
+                 tab:chats,sleep:800,chat:Check the run command,sleep:3000,shot:thread-after",
+    },
+    Scenario {
         name: "storage-reclaim",
         about: "Settings › Storage: the database, WAL, snapshot, attachment and worktree sizes, then Reclaim pressed and its result",
         open_task: false,
@@ -2149,6 +2201,20 @@ const SCENARIOS: &[Scenario] = &[
         remote: false,
         bundled: false,
         script: "tab:settings,sleep:1500,settingspage:updates,sleep:1500,shot:updates,updatetrack:nightly,sleep:2500,shot:updates-nightly,checkupdates,sleep:2500,shot:updates-checked",
+    },
+    Scenario {
+        name: "licenses",
+        about: "Settings › Open source licences: the row on Updates, the list, filtered by part of a crate's name and by \
+                MIT, one licence's text, and with otd stopped, then found by Settings search",
+        open_task: false,
+        open_plan: false,
+        window: Some("1100x900"),
+        remote: false,
+        bundled: false,
+        script: "tab:settings,sleep:1500,settingspage:updates,sleep:1500,shot:row,license:page,sleep:1500,shot:list,\
+                 license:filter=dioxus,sleep:800,shot:by-name,license:filter=MIT,sleep:800,shot:by-licence,\
+                 daemon:stop,sleep:1500,license:filter=serde,sleep:800,license:open=serde_json,sleep:1000,shot:text,\
+                 license:close,sleep:500,settingssearch:licence,sleep:800,shot:search",
     },
     Scenario {
         name: "updates-waiting",
@@ -5099,6 +5165,44 @@ fn real_chat(root: &Path, sandbox: &Sandbox) -> anyhow::Result<String> {
         .context("ot thread start printed no chatId")
 }
 
+/// `ot feedback send`, as an agent's shell in `chat` runs it.
+fn send_feedback(
+    root: &Path,
+    sandbox: &Sandbox,
+    chat: Option<&str>,
+    subject: &str,
+    expected: &str,
+    actual: &str,
+) -> anyhow::Result<()> {
+    let mut command = Command::new(verify_sandbox::binaries(root, false)?.ot);
+    command
+        .args([
+            "feedback",
+            "send",
+            "--kind",
+            "confusing",
+            "--subject",
+            subject,
+        ])
+        .args(["--expected", expected, "--actual", actual])
+        .arg("--socket")
+        .arg(&sandbox.socket)
+        .stdout(Stdio::null());
+    // The run this command was started from is not the report's.
+    for name in [
+        "OT_TURN_GRANT",
+        "OT_CHAT_ID",
+        "OT_CHAT_TURN_ID",
+        "OT_RUN_ID",
+    ] {
+        command.env_remove(name);
+    }
+    if let Some(chat) = chat {
+        command.env("OT_CHAT_ID", chat);
+    }
+    workspace::run(&mut command)
+}
+
 /// [`scripted_chat`] in the registered checkout at `path`.
 fn scripted_chat_in(
     root: &Path,
@@ -6066,6 +6170,27 @@ fn drive(
         )?;
         script = script.replace("{secretaskchat}", &chat);
     }
+    if script.contains("{feedbackchat}") {
+        let chat = scripted_chat(root, sandbox, false, "Check the run command")?;
+        send_feedback(
+            root,
+            sandbox,
+            Some(&chat),
+            "ot run",
+            "the run's id",
+            "nothing was printed",
+        )?;
+        send_feedback(
+            root,
+            sandbox,
+            Some(&chat),
+            "get_plan",
+            "the plan's tasks",
+            "only their count",
+        )?;
+        send_feedback(root, sandbox, None, "ot plan", "a list", "an error")?;
+        script = script.replace("{feedbackchat}", &chat);
+    }
     if script.contains("{unansweredchat}") {
         let chat = scripted_chat(root, sandbox, false, "scripted-ask")?;
         leave_unanswered(
@@ -6385,7 +6510,7 @@ fn drive(
     }
     if matches!(
         scenario.name,
-        "automation-items-signed-out" | "automation-item-runs"
+        "agent-feedback" | "automation-items-signed-out" | "automation-item-runs"
     ) {
         sandbox.signed_out_on_restart = true;
     }

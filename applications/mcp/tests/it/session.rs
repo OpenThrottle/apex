@@ -135,6 +135,7 @@ pub(crate) const EXPECTED_TOOLS: &[&str] = &[
     "run_automation_now",
     "semantic_search",
     "send_chat_message",
+    "send_feedback",
     "set_issue_assignees",
     "set_issue_labels",
     "set_theme",
@@ -2932,14 +2933,14 @@ async fn every_tool() -> anyhow::Result<()> {
     let called: BTreeSet<&str> = s.called.iter().map(String::as_str).collect();
     // The automation tools are exercised in `automations.rs`, against their own guardrails, and the
     // pull request tools in `pull_requests.rs`, against the fake forge. The theme tools are in
-    // `themes.rs`.
+    // `themes.rs`, and `send_feedback` in `feedback.rs`.
     assert_eq!(
         called,
         EXPECTED_TOOLS
             .iter()
             .copied()
             .filter(|name| {
-                !["_automation", "pull_request", "_theme"]
+                !["_automation", "pull_request", "_theme", "_feedback"]
                     .iter()
                     .any(|elsewhere| name.contains(elsewhere))
             })

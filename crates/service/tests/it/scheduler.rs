@@ -992,6 +992,9 @@ async fn wake_without_admin_rights_says_so_and_is_not_retried_every_tick() -> an
 #[tokio::test]
 async fn the_mac_is_held_awake_while_a_run_is_going() -> anyhow::Result<()> {
     let rig = Rig::start("hang").await?;
+    // The run's chat turn has a hold of its own; only the run's is counted here.
+    rig.call::<serde_json::Value>("keepAwake.set", json!({"update": {"duringTurns": false}}))
+        .await?;
     rig.start_workers().await?;
     let item = rig.create(rig.draft("Slow", every_five_minutes())).await?;
     let fire = item.automation.next_fire_at.expect("a fire time");

@@ -73,6 +73,7 @@ pub mod actions;
 pub mod add_repository;
 pub mod add_to_chat;
 pub mod agent_clients_settings;
+pub mod agent_feedback;
 pub mod agent_models_settings;
 pub mod agent_preview;
 pub mod agent_switch_settings;
@@ -118,6 +119,7 @@ pub mod detail;
 pub mod dev_servers;
 pub mod devices_pane;
 pub mod devices_settings;
+pub mod diagnostics;
 pub mod dictation;
 pub mod dictation_model;
 pub mod dictation_settings;
@@ -139,11 +141,13 @@ pub mod forge_picker;
 pub mod host_choice;
 mod host_notices;
 pub mod host_stats;
+pub mod power_settings;
 pub mod subscription_limits;
 pub mod usage_consent;
 pub mod usage_prices;
 pub mod usage_sources;
 pub use host_notices::HostStopConfirmView;
+pub use power_settings::{PowerInput, PowerProfileView, PowerSettingsView, TurnsAwakeView};
 pub mod automation_detail;
 pub mod automation_editor;
 pub mod automation_item_picker;
@@ -154,6 +158,7 @@ pub mod automations;
 pub mod issue_settings;
 pub mod issues;
 pub mod issues_prefs;
+pub mod licenses;
 pub mod link_prefs;
 pub mod link_router;
 pub mod local_models_settings;
@@ -287,6 +292,10 @@ pub use add_to_chat::AddToChatView;
 pub use agent_clients_settings::{
     AgentChoiceView, AgentClientRowView, AgentClientsInput, AgentClientsSettingsView,
     AgentSetupView, AgentTestView, IssuedTokenView,
+};
+pub use agent_feedback::{
+    AgentFeedbackCardView, AgentFeedbackInput, AgentFeedbackModeView, AgentFeedbackPanelView,
+    AgentFeedbackThreadCard,
 };
 pub use agent_models_settings::{
     AgentModelRowView, AgentModelsChoiceView, AgentModelsInput, AgentModelsSettingsView,
@@ -441,6 +450,11 @@ pub use detail::{
     QueueChipView, ReferenceKind, ReferenceView, RunConfigView, RunRowView, StartProblemView,
     TaskDetailRowView, TaskGroupView,
 };
+pub use diagnostics::{
+    DiagnosticsExportView, DiagnosticsFailureRow, DiagnosticsInput, DiagnosticsLevel,
+    DiagnosticsLogRow, DiagnosticsProcessRow, DiagnosticsRange, DiagnosticsSpanRow,
+    DiagnosticsStopConfirm, DiagnosticsTraceRow, DiagnosticsView,
+};
 pub use dictation::{DictationEngine, DictationPhase, DictationSink, DictationView};
 pub use dictation_model::{
     DictationModelStatus, DictationModelView, ModelAvailability, ModelEvent, ModelSink,
@@ -478,6 +492,7 @@ pub use issues::{
     parse_filter,
 };
 pub use issues_prefs::IssuesPrefs;
+pub use licenses::{LicenseDetailView, LicenseFileView, LicenseRow, LicensesInput, LicensesView};
 pub use link_prefs::{LinkPrefs, OpenLinksIn};
 pub use local_models_settings::{
     LocalChoiceView, LocalModelsInput, LocalModelsSettingsView, LocalModelsTestView,

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE agent_feedback SET state = 'failed',\n                 failure = 'OpenThrottle stopped while filing. Check whether the issue exists before retrying.'\n             WHERE state = 'filing'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": []
+  },
+  "hash": "8a204ca72d251821c780f63469e97a262d88457f11e3de31aee29960495408e0"
+}

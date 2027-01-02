@@ -18,6 +18,7 @@ use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 
+use crate::GitSpan;
 use crate::custom_worktree::kill_group;
 use crate::git::{Git, GitError};
 use crate::status::status;
@@ -387,10 +388,18 @@ async fn run_unattended(
     }
     #[cfg(unix)]
     command.process_group(0);
-    let mut child = command.spawn().map_err(|source| GitError::Spawn {
-        program: git.program().to_string_lossy().into_owned(),
-        source,
-    })?;
+    let span = GitSpan::new(args);
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(source) => {
+            span.failed("spawn");
+            return Err(GitError::Spawn {
+                program: git.program().to_string_lossy().into_owned(),
+                source,
+            }
+            .into());
+        }
+    };
     let mut group = Group {
         pid: child.id(),
         on_drop,
@@ -412,6 +421,13 @@ async fn run_unattended(
         () = tokio::time::sleep(timeout) => Err(PullError::TimedOut(timeout)),
         () = cancel.cancelled() => Err(GitError::Cancelled.into()),
     };
+    match &ended {
+        Ok(Ok(status)) => span.exited(*status, false),
+        Ok(Err(_)) => span.failed("io"),
+        Err(PullError::TimedOut(_)) => span.failed("timed_out"),
+        // Cancelled, which the span records when it is dropped.
+        Err(_) => drop(span),
+    }
     if ended.is_err() {
         kill_group(group.pid);
         let _ = child.kill().await;

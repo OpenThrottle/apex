@@ -1,0 +1,242 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id, kind, subject, expected, actual, workaround,\n                 user_asked AS \"user_asked: bool\", chat_id, turn_id, run_id, driver, version,\n                 title, body, created_at, state, issue_number, issue_url, failure\n             FROM agent_feedback ORDER BY created_at DESC, id DESC",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agent_feedback",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "kind",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agent_feedback",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "name": "subject",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agent_feedback",
+            "name": "subject"
+          }
+        }
+      },
+      {
+        "name": "expected",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agent_feedback",
+            "name": "expected"
+          }
+        }
+      },
+      {
+        "name": "actual",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agent_feedback",
+            "name": "actual"
+          }
+        }
+      },
+      {
+        "name": "workaround",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agent_feedback",
+            "name": "workaround"
+          }
+        }
+      },
+      {
+        "name": "user_asked: bool",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "agent_feedback",
+            "name": "user_asked"
+          }
+        }
+      },
+      {
+        "name": "chat_id",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agent_feedback",
+            "name": "chat_id"
+          }
+        }
+      },
+      {
+        "name": "turn_id",
+        "ordinal": 8,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agent_feedback",
+            "name": "turn_id"
+          }
+        }
+      },
+      {
+        "name": "run_id",
+        "ordinal": 9,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agent_feedback",
+            "name": "run_id"
+          }
+        }
+      },
+      {
+        "name": "driver",
+        "ordinal": 10,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agent_feedback",
+            "name": "driver"
+          }
+        }
+      },
+      {
+        "name": "version",
+        "ordinal": 11,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agent_feedback",
+            "name": "version"
+          }
+        }
+      },
+      {
+        "name": "title",
+        "ordinal": 12,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agent_feedback",
+            "name": "title"
+          }
+        }
+      },
+      {
+        "name": "body",
+        "ordinal": 13,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agent_feedback",
+            "name": "body"
+          }
+        }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 14,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "agent_feedback",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "state",
+        "ordinal": 15,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agent_feedback",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "name": "issue_number",
+        "ordinal": 16,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "agent_feedback",
+            "name": "issue_number"
+          }
+        }
+      },
+      {
+        "name": "issue_url",
+        "ordinal": 17,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agent_feedback",
+            "name": "issue_url"
+          }
+        }
+      },
+      {
+        "name": "failure",
+        "ordinal": 18,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agent_feedback",
+            "name": "failure"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "4dfb97ce845c85dc9df5d22b21fe214d8bcacfd5e5863f9064e5da81815423dd"
+}

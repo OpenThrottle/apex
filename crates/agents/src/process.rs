@@ -11,9 +11,12 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use ot_trace::Ending;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{mpsc, oneshot};
+use tracing::Instrument as _;
+use tracing::field::Empty;
 
 use crate::{AgentDriver, AgentEvent, CommandSpec, RunRequest, Steer, child_env};
 
@@ -170,6 +173,38 @@ pub async fn run_steerable(
 }
 
 async fn run_inner(
+    driver: &dyn AgentDriver,
+    request: Option<&RunRequest>,
+    spec: CommandSpec,
+    events: mpsc::UnboundedSender<AgentEvent>,
+    input: Option<Input>,
+    steers: Option<mpsc::UnboundedReceiver<Steer>>,
+) -> Result<Exit, RunError> {
+    // The driver's name only: the command's arguments and folder are content.
+    let ending = Ending::new(tracing::info_span!(
+        "agent_process",
+        driver = driver.id(),
+        outcome = Empty,
+        error_code = Empty,
+    ));
+    let ended = run_process(driver, request, spec, events, input, steers)
+        .instrument(ending.span().clone())
+        .await;
+    match &ended {
+        // No code: a signal, recorded where it is seen, or a duplex CLI stopped after its result.
+        Ok(Exit {
+            code: None | Some(0),
+        }) => ending.ok(),
+        Ok(Exit { code: Some(code) }) => ending.error(&format!("exit_{code}")),
+        Err(RunError::Spawn { .. }) => ending.error("spawn"),
+        Err(RunError::TooLarge { .. }) => ending.error("too_large"),
+        Err(RunError::MissingWorkspace { .. }) => ending.error("missing_workspace"),
+        Err(RunError::Io(_)) => ending.error("io"),
+    }
+    ended
+}
+
+async fn run_process(
     driver: &dyn AgentDriver,
     request: Option<&RunRequest>,
     spec: CommandSpec,
@@ -378,6 +413,9 @@ async fn run_inner(
         writer.abort();
     }
     drop(held_stdin);
+    if status.code().is_none() {
+        tracing::Span::current().record(ot_trace::ERROR_CODE, "signal");
+    }
     let stderr = stderr_task.await.unwrap_or_default();
     if !finished {
         let _ = events.send(AgentEvent::Finished {

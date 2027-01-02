@@ -3,13 +3,14 @@
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use crate::{Awake, DisplayAwake, DisplayHold, Power, PowerError};
+use crate::{Awake, DisplayAwake, DisplayHold, HostState, Power, PowerError};
 
 #[derive(Debug, Default)]
 struct State {
     wake: Option<i64>,
     wake_calls: usize,
     needs_admin: bool,
+    host: HostState,
     display_failure: Option<String>,
     /// One flag per display hold not yet dropped: whether it still works.
     display: Vec<Arc<AtomicBool>>,
@@ -67,6 +68,11 @@ impl FakePower {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Make every later `host_state` answer `state`; unknown until then.
+    pub fn set_host_state(&self, state: HostState) {
+        self.lock().host = state;
+    }
+
     /// The wake it holds now.
     #[must_use]
     pub fn wake(&self) -> Option<i64> {
@@ -111,6 +117,10 @@ impl FakePower {
 impl Power for FakePower {
     fn supported(&self) -> bool {
         true
+    }
+
+    fn host_state(&self) -> HostState {
+        self.lock().host
     }
 
     fn set_wake(&self, at: Option<i64>) -> Result<(), PowerError> {

@@ -1,0 +1,68 @@
+# What apex ships that `cargo xtask licenses` cannot find as a crate. The crates themselves are read
+# from `cargo metadata`. After editing this file, run `cargo xtask licenses` and commit the result.
+#
+# A `[[component]]` takes its text from exactly one of:
+#   files = [..]                        paths in this repository
+#   from_crate = ".." + files = [..]    paths in that shipped crate's source folder
+#   standard = ".."                     the standard text in xtask/licenses/<id>.txt
+#
+# A `[[patched]]` entry marks a crate in `vendor/`; every folder there needs one.
+
+[[patched]]
+crate = "dioxus-desktop"
+note = "A patched copy (vendor/dioxus-desktop), so the iPhone app launches on iOS 27."
+
+[[patched]]
+crate = "tao"
+note = "A patched copy (vendor/tao), used on iPhone and iPad."
+
+[[component]]
+name = "xterm.js"
+version = "6.0.0"
+license = "MIT"
+repository = "https://github.com/xtermjs/xterm.js"
+files = ["crates/ui/assets/vendor/xterm/LICENSE"]
+
+[[component]]
+name = "xterm.js fit addon"
+version = "0.11.0"
+license = "MIT"
+repository = "https://github.com/xtermjs/xterm.js"
+files = ["crates/ui/assets/vendor/xterm/LICENSE"]
+
+[[component]]
+name = "xterm.js WebGL addon"
+version = "0.19.0"
+license = "MIT"
+repository = "https://github.com/xtermjs/xterm.js"
+files = ["crates/ui/assets/vendor/xterm/LICENSE"]
+
+# Fonts. This repository bundles none of its own; these are compiled in by the PDF renderer.
+[[component]]
+name = "Foxit fonts (PDF previews)"
+license = "BSD-3-Clause"
+repository = "https://pdfium.googlesource.com/pdfium/"
+from_crate = "hayro-font"
+files = ["assets/LICENSE_FOXIT"]
+
+[[component]]
+name = "SQLite"
+license = "blessing (public domain)"
+repository = "https://sqlite.org"
+standard = "SQLite"
+
+[[component]]
+name = "Rust standard library"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/rust-lang/rust"
+standard = "Apache-2.0"
+
+# Downloaded by otd when search needs it, not part of the app. The version is the pinned revision
+# in crates/search/src/lazy.rs, which a test compares.
+[[component]]
+name = "nomic-embed-text-v1.5 (embedding model)"
+version = "e9b6763023c676ca8431644204f50c2b100d9aab"
+license = "Apache-2.0"
+repository = "https://huggingface.co/nomic-ai/nomic-embed-text-v1.5"
+standard = "Apache-2.0"
+note = "Downloaded by otd, not bundled."

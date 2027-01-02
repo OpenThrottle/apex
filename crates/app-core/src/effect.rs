@@ -45,6 +45,10 @@ use crate::worktree_settings::WorktreeField;
 /// Every effect any screen can ask for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Effect {
+    /// Decompress the bundled licence list (`licenses::load`), off the UI thread.
+    LoadLicenses,
+    /// Settings › Diagnostics' reads, log follow and actions.
+    Diagnostics(crate::diagnostics::DiagnosticsEffect),
     /// One `plan.page` of the plans list: the first page of `filter`, or the page `after` a
     /// cursor. `generation` is echoed back, so a page asked for before a refresh or a filter
     /// change is dropped.
@@ -632,6 +636,37 @@ pub enum Effect {
     },
     /// Read the "keep this Mac awake" setting.
     LoadKeepAwake,
+    /// Read `power.get` after `delay`.
+    LoadPower {
+        delay: Duration,
+        generation: u64,
+    },
+    /// Write `power.profile`.
+    SetPowerProfile {
+        profile: ot_client::domain::PowerProfile,
+    },
+    /// Switch `keepAwake.set`'s `duringTurns`.
+    SetAwakeDuringTurns {
+        on: bool,
+    },
+    /// Read `agentFeedback.list`.
+    LoadAgentFeedback {
+        generation: u64,
+    },
+    /// Read `feedback.agents`.
+    LoadAgentFeedbackMode,
+    /// `agentFeedback.approve`: file the report.
+    ApproveAgentFeedback {
+        id: ot_client::domain::AgentFeedbackId,
+    },
+    /// `agentFeedback.decline`.
+    DeclineAgentFeedback {
+        id: ot_client::domain::AgentFeedbackId,
+    },
+    /// Write `feedback.agents`.
+    SetAgentFeedbackMode {
+        mode: ot_client::domain::AgentFeedbackMode,
+    },
     /// Read how many automations may run at once (`automations.maxConcurrent`).
     LoadAutomationLimit,
     /// Set it, or clear it for no limit.

@@ -6,9 +6,12 @@
 //! it again. If the model files are missing the calls fail with [`Unavailable`], which callers turn
 //! into lexical-only search and indexing, not into an error.
 
+use ot_trace::Ending;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
+use tracing::Instrument as _;
+use tracing::field::Empty;
 
 use crate::{EmbedError, Embedder, use_threads};
 
@@ -232,13 +235,16 @@ impl LazyEmbedder {
         let (dir, threads) = (self.shared.dir.clone(), self.shared.threads);
         let loader = self.shared.loader.clone();
         let started = Instant::now();
-        let embedder = tokio::task::spawn_blocking(move || {
-            use_threads(threads);
-            (loader.0)(&dir)
+        let embedder = traced("load", async {
+            tokio::task::spawn_blocking(move || {
+                use_threads(threads);
+                (loader.0)(&dir)
+            })
+            .await
+            .map_err(|err| Unavailable::Load(err.to_string()))?
+            .map_err(|err| Unavailable::Load(err.to_string()))
         })
-        .await
-        .map_err(|err| Unavailable::Load(err.to_string()))?
-        .map_err(|err| Unavailable::Load(err.to_string()))?;
+        .await?;
         tracing::info!(took = ?started.elapsed(), "embedding model loaded");
         let spawn_sweeper = {
             let mut state = self.shared.state();
@@ -273,6 +279,10 @@ impl LazyEmbedder {
 
     /// Embed a search query.
     pub async fn query(&self, text: &str) -> Result<Vec<f32>, Unavailable> {
+        traced("query", self.embed_query(text)).await
+    }
+
+    async fn embed_query(&self, text: &str) -> Result<Vec<f32>, Unavailable> {
         let embedder = self.get().await?;
         let text = text.to_owned();
         let vector = tokio::task::spawn_blocking(move || embedder.query(&text))
@@ -285,6 +295,10 @@ impl LazyEmbedder {
 
     /// Embed documents for storage, one vector per text, on one blocking thread.
     pub async fn documents(&self, texts: Vec<String>) -> Result<Vec<Vec<f32>>, Unavailable> {
+        traced("documents", self.embed_documents(texts)).await
+    }
+
+    async fn embed_documents(&self, texts: Vec<String>) -> Result<Vec<Vec<f32>>, Unavailable> {
         let embedder = self.get().await?;
         let vectors = tokio::task::spawn_blocking(move || {
             texts
@@ -298,6 +312,27 @@ impl LazyEmbedder {
         self.touch();
         vectors
     }
+}
+
+/// Run the embedder's work `kind` in a trace span of its own.
+async fn traced<T>(
+    kind: &'static str,
+    work: impl Future<Output = Result<T, Unavailable>>,
+) -> Result<T, Unavailable> {
+    let ending = Ending::new(tracing::info_span!(
+        "embed",
+        embed.kind = kind,
+        outcome = Empty,
+        error_code = Empty,
+    ));
+    let done = work.instrument(ending.span().clone()).await;
+    match &done {
+        Ok(_) => ending.ok(),
+        Err(Unavailable::Missing(_)) => ending.error("missing"),
+        Err(Unavailable::Load(_)) => ending.error("load"),
+        Err(Unavailable::Run(_)) => ending.error("run"),
+    }
+    done
 }
 
 /// How long the embedder has left before it is idle, or None once it has been dropped. A model a

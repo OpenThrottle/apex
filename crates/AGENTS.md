@@ -502,6 +502,22 @@ top-level `tests/*.rs` file: each of those is its own test binary (`cargo xtask 
   install beyond Xcode and the Android SDK (no Node, no ffmpeg), load Apple's private frameworks outside the simulator helper
   process, or ask for a password over SSH. Nothing else in the workspace runs `simctl`, `emulator` or `adb` for a user's
   devices. Simlock pools are not built (plan 01a2ba6c-677c-75d1-957b-ec2d985fc580).
+- `trace`: otd's local traces (plan 01a2d21b): a `tracing_subscriber` layer that writes each finished span of an apex crate
+  (info and above) as one JSON line of `trace.<date>.jsonl` beside the logs, the reader, newest first, and the summary per
+  span name that `ot trace summary` prints from the files, with no `otd`. It has its own
+  filter, so `RUST_LOG` does not silence it; a line is dropped rather than waited for, and a day stops at 100 MB.
+  `logs.retentionDays` deletes the files with the logs (`service::retention`). Only `ATTRIBUTES`, the outcome and an error
+  code are written. It must not hold content (prompts, replies, command arguments, paths, repository names, URLs, error
+  messages) or send anything anywhere. A leaf, so any crate may use it. Spans are made where all work passes, not function
+  by function: `rpc` (`service::rpc_trace`, a middleware on every connection), `job` (`jobs::worker`), `turn` (`chat`),
+  `loop_turn` (`loop`), `agent_process` (`agents::process`), `git` (`ot_git::GitSpan`: run git through `Git`, or make one),
+  `textgen` and `embed`. Work that can be dropped mid-way holds an `Ending`, so it records `cancelled`. A task spawned
+  inside a span needs `.in_current_span()` to stay under it, and holds the span open until it ends: never for work that
+  outlives what is measured.
+  Export to the user's own OTLP/HTTP receiver is in `otd` (`applications/daemon/src/otlp.rs`), not here: it reads the very
+  lines the trace files get, so it sends nothing they do not hold. Off until `diagnostics.otlpTracesUrl` or an
+  `OTEL_EXPORTER_OTLP_*` endpoint variable names an address; headers come only from those variables and are never logged
+  or returned. `ot-service` reaches it through the `TraceExport` trait (`diagnostics.exportState`, `.exportTest`).
 - `oauth`: the OAuth 2.1 client `otd` signs in to remote MCP servers with (plan c95247a4): discovery
   (RFC 9728 resource metadata, RFC 8414 / OpenID server metadata), dynamic registration (RFC 7591),
   PKCE S256 with `resource` (RFC 8707), the one-shot 127.0.0.1 redirect listener, code exchange and

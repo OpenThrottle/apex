@@ -800,6 +800,9 @@ impl SourceControl {
             | SettingKey::AgentsNiceness
             | SettingKey::LogsRetentionDays
             | SettingKey::CapturesRetentionDays
+            | SettingKey::DiagnosticsOtlpTracesUrl
+            | SettingKey::PowerProfile
+            | SettingKey::FeedbackAgents
             | SettingKey::AgentsEnabled
             | SettingKey::EnvironmentName
             | SettingKey::ProjectHostWeights => return None,

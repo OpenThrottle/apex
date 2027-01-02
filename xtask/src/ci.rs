@@ -21,8 +21,8 @@ use std::time::Instant;
 use anyhow::Context;
 
 use crate::{
-    Mode, affected, agent_config, app_icon, boundaries, codegen, spacing, sqlx_prepare, sweep,
-    test_layout, tokens, validate_task, workspace,
+    Mode, affected, agent_config, app_icon, boundaries, codegen, licenses, spacing, sqlx_prepare,
+    sweep, test_layout, tokens, validate_task, workspace,
 };
 
 /// Files and folders whose change the scoped gate cannot reason about: the toolchain, the
@@ -194,6 +194,10 @@ fn steps(tests: Tests) -> Vec<(&'static str, Step)> {
         (
             "cargo-deny",
             Step::Command(&["cargo", "deny", "--locked", "check"]),
+        ),
+        (
+            "licenses --check",
+            Step::Xtask(|root| licenses::run(root, Mode::Check)),
         ),
         (
             "clippy",

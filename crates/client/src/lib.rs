@@ -95,7 +95,7 @@ pub use ot_api::{
     PLAN_PAGE_DEFAULT, PLAN_PAGE_MAX, Page, PairedDevice, PairedDevices, PairingInvite,
     PairingPayload, PathInfo, PathSource, PathUpdate, PayloadError, Permission, PermissionState,
     PermissionStatus, PhoneAccess, PhoneAccessUpdate, PlanActivity, PlanContext, PlanPage,
-    ProjectAvatar, ProjectOverrides, ProjectSummary, PrunedBranch, PublishedTheme,
+    PowerStatus, ProjectAvatar, ProjectOverrides, ProjectSummary, PrunedBranch, PublishedTheme,
     PublishedThemeFile, PublishedThemeImage, PublishedThemes, PullOutcome, PullResult,
     PushConfirmation, RECENT_LOOPS_DEFAULT, RECENT_LOOPS_MAX, RECENT_PROMPTS, RelayAccess,
     RelayUpdate, RemovedAutomationWorktree, RepoActionResult, RepoChanges, RepoDiff,
@@ -137,6 +137,12 @@ pub use ot_api::{
 };
 pub use ot_api::{
     ChatContinuation, ContinuationDirection, ContinueResult, ContinueTarget, ReceivedChat,
+};
+pub use ot_api::{
+    ChildProcess, Failure, FailureSource, Failures, LogCursor, LogFollow, LogLevel, LogLine,
+    LogPage, LogQuery, ProcessList, ProcessOwner, ResourceHistory, ResourceSample, SlowSpan,
+    SpanOutcome, TimeRange, TraceExportError, TraceExportSource, TraceExportState, TraceExportTest,
+    TraceReport, TraceSummaryRow,
 };
 pub use ot_api::{
     DEVICES_GRANT_ENV, HostDevice, HostDeviceAccess, HostDeviceAction, HostDeviceAgentList,

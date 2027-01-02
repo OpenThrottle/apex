@@ -43,6 +43,7 @@ use crate::composer;
 use crate::connection::STARTING_RETRY;
 use crate::conversation;
 use crate::devices_pane::{DevicesPaneCommand, DevicesPaneEvent};
+use crate::diagnostics::DiagnosticsEffect;
 use crate::dictation::{DictationEngine, DictationSink};
 use crate::dictation_model::ModelSink;
 use crate::dictation_usage::{self, DictationRecord};
@@ -531,6 +532,7 @@ struct Shared<K: Connector> {
     host_stream: Mutex<Option<AbortHandle>>,
     /// The host health notices being followed.
     host_notices_stream: Mutex<Option<AbortHandle>>,
+    diagnostics_stream: Mutex<Option<AbortHandle>>,
     /// The offline queue, shared with the other windows, and its sending.
     outbox: Arc<Outbox>,
     queue_send: Mutex<Option<AbortHandle>>,
@@ -635,6 +637,7 @@ impl<K: Connector> Shared<K> {
             &self.themes_stream,
             &self.host_stream,
             &self.host_notices_stream,
+            &self.diagnostics_stream,
             &self.queue_send,
         ] {
             if let Some(handle) = lock(slot).take() {
@@ -1003,6 +1006,34 @@ impl<K: Connector> Shared<K> {
                 let handle = tokio::spawn(follow_host(weak, chat, environment));
                 if let Some(old) = lock(&self.host_stream).replace(handle.abort_handle()) {
                     old.abort();
+                }
+            }
+            Effect::Diagnostics(DiagnosticsEffect::Follow { follow, generation }) => {
+                let Some(client) = self.client() else { return };
+                let out = self.out.clone();
+                let handle = tokio::spawn(async move {
+                    let send = |event| {
+                        out.send(Event::Settings(crate::settings::Event::Diagnostics(event)));
+                    };
+                    match client.subscribe_diagnostics_logs(follow).await {
+                        Err(failure) => {
+                            out.unanswered(&failure);
+                        }
+                        Ok(mut batches) => {
+                            while let Some(lines) = batches.recv().await {
+                                send(crate::diagnostics::Event::Lines { generation, lines });
+                            }
+                        }
+                    }
+                    send(crate::diagnostics::Event::FollowEnded { generation });
+                });
+                if let Some(old) = lock(&self.diagnostics_stream).replace(handle.abort_handle()) {
+                    old.abort();
+                }
+            }
+            Effect::Diagnostics(DiagnosticsEffect::Unfollow) => {
+                if let Some(handle) = lock(&self.diagnostics_stream).take() {
+                    handle.abort();
                 }
             }
             Effect::SubscribeHostNotices => {
@@ -3246,6 +3277,7 @@ async fn run<K: Connector>(
         machine_themes: Arc::default(),
         host_stream: Mutex::new(None),
         host_notices_stream: Mutex::new(None),
+        diagnostics_stream: Mutex::new(None),
         outbox,
         queue_send: Mutex::new(None),
         reconnecting: AtomicBool::new(false),

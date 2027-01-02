@@ -1,9 +1,10 @@
 //! `ot`: the command-line tool.
 //!
 //! Agent hooks are subcommands of this one binary (ADR-05), so no hook needs Node or a script.
-//! `ot thread` drives chats from a shell (plan 01a23a7f); `ot chat create|send|show|cancel` creates a chat, streams a turn's reply, prints a transcript and stops a turn (follow-up of plan 01a23011); `ot loop start` starts a plan's loop (plan 01a25c4d); `ot run start|list|show|cancel` starts, lists, follows and cancels plan runs (follow-up of plan 01a23011). `ot model` fetches the embedding model. `ot settings` reads and changes the daemon's settings (plan 01a239ed). `ot doctor` reports health (ADR-21); `ot pair`, `ot devices` and `ot phone-access` pair and manage phones (ADR-10); `ot daemon start|stop|status` runs `otd` headless (ADR-12), and `ot service install|uninstall|status` under a service manager (OT plan 01a2a1c2). `ot import v1` copies v1's data in (ADR-18). `ot step` runs a step of an automation script once, and `ot ask` asks a person a question from one (plan 735b50a9); `ot state` keeps a value for its next run (plan 01a2cfe3). `ot triage` drafts a bug report for review (plan 01a23a7f).
+//! `ot thread` drives chats from a shell (plan 01a23a7f); `ot chat create|send|show|cancel` creates a chat, streams a turn's reply, prints a transcript and stops a turn (follow-up of plan 01a23011); `ot loop start` starts a plan's loop (plan 01a25c4d); `ot run start|list|show|cancel` starts, lists, follows and cancels plan runs (follow-up of plan 01a23011). `ot model` fetches the embedding model. `ot settings` reads and changes the daemon's settings (plan 01a239ed). `ot doctor` reports health (ADR-21); `ot pair`, `ot devices` and `ot phone-access` pair and manage phones (ADR-10); `ot daemon start|stop|status` runs `otd` headless (ADR-12), and `ot service install|uninstall|status` under a service manager (OT plan 01a2a1c2). `ot import v1` copies v1's data in (ADR-18). `ot step` runs a step of an automation script once, and `ot ask` asks a person a question from one (plan 735b50a9); `ot state` keeps a value for its next run (plan 01a2cfe3). `ot triage` drafts a bug report for review (plan 01a23a7f). `ot feedback` keeps an agent's report about OpenThrottle for the user to approve (plan 01a2d21b). `ot trace summary` reads otd's trace files, `ot environment` names this computer and links machines, and `ot app` opens the desktop app (plan 01a2d21b).
 
 mod agents;
+mod app;
 mod ask;
 mod automation;
 mod automation_runs;
@@ -15,6 +16,8 @@ mod context;
 mod daemon;
 mod device;
 mod doctor;
+mod environment;
+mod feedback;
 mod import_sessions;
 mod loop_cmd;
 mod mcp;
@@ -38,6 +41,7 @@ mod terminal_pages;
 mod theme;
 mod thread;
 mod thread_changes;
+mod trace;
 mod triage;
 mod triage_agent;
 mod uninstall;
@@ -90,6 +94,13 @@ enum Command {
     /// the `gh issue create` command for the draft. With `--agent`, start an agent here to investigate
     /// instead, which works when the app will not start.
     Triage(triage::Args),
+    /// Reports an agent writes about OpenThrottle itself: send one, for the user to approve in the
+    /// app, or list them (OT plan 01a2d21b).
+    #[command(after_long_help = feedback::HELP)]
+    Feedback {
+        #[command(subcommand)]
+        action: feedback::Action,
+    },
     /// Start, stop or inspect the `otd` daemon (headless and CI use; the macOS app runs it as a
     /// login item instead).
     Daemon {
@@ -111,6 +122,13 @@ enum Command {
         #[command(subcommand)]
         action: phone_access::Action,
     },
+    /// Name this computer and manage linked machines, as Settings › Machines does.
+    Environment {
+        #[command(subcommand)]
+        action: environment::Action,
+    },
+    /// Open the desktop app; with a folder, a new thread for the repository there (macOS).
+    App(app::Args),
     /// Show the PATH the daemon (and so every agent) runs with, or add directories to it
     /// (`extra_path`), for a tool your login shell does not put on PATH.
     Path {
@@ -211,6 +229,12 @@ enum Command {
         #[command(subcommand)]
         action: storage::Action,
     },
+    /// What otd did and how long it took, from its local trace files: latency and failure rates per
+    /// kind of work. Reads the files itself, so otd may be stopped (OT plan 01a2d21b).
+    Trace {
+        #[command(subcommand)]
+        action: trace::Action,
+    },
     /// What is left of your subscriptions, and the tokens and estimated cost of your agents' calls by
     /// day and model, each as one JSON object (OT plan 01a2d21c).
     #[command(after_long_help = usage::HELP)]
@@ -275,7 +299,7 @@ enum Command {
     /// Start, look at and use an iOS Simulator, Android emulator or connected phone (OT plan
     /// 01a2a1bd). For paired phones, see `ot devices`.
     Device(device::Args),
-    /// List or revoke paired phones. For simulators and emulators, see `ot device`.
+    /// List and revoke paired devices and their sign-ins (`auth`). For simulators, `ot device`.
     Devices {
         #[command(subcommand)]
         action: pair::DevicesAction,
@@ -403,12 +427,15 @@ fn main() -> anyhow::Result<()> {
         Command::Hook { event } => hook(&event),
         Command::Doctor(args) => doctor::run(&args),
         Command::Triage(args) => triage::run(&args),
+        Command::Feedback { action } => feedback::run(action),
         Command::Daemon { action } => daemon::run(action),
         Command::Service { action } => service::run(action),
         Command::Pair(args) => pair::pair(&args),
         Command::Device(args) => device::run(args),
         Command::Devices { action } => pair::devices(action),
         Command::PhoneAccess { action } => phone_access::run(action),
+        Command::Environment { action } => environment::run(action),
+        Command::App(args) => app::run(&args),
         Command::Path { action } => path::run(action),
         Command::Cli { action } => cli_tools::run(action),
         Command::Repo { action } => repo::run(action),
@@ -437,6 +464,7 @@ fn main() -> anyhow::Result<()> {
         Command::Settings { action } => settings::run(action),
         Command::Agents { action } => agents::run(action),
         Command::Storage { action } => storage::run(action),
+        Command::Trace { action } => trace::run(action),
         Command::Usage { action } => usage::run(action),
         Command::Update(args) => update::run(args),
         Command::Model { action } => model::run(action),

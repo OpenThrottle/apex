@@ -181,6 +181,8 @@ fn SettingsPageBody(view: SettingsView, loops: LoopsView) -> Element {
                 SettingsPage::Secrets => rsx! { crate::secrets_settings::SecretsPage { view: view.secrets } },
                 SettingsPage::Storage => rsx! { StorageSection { view: view.storage } },
                 SettingsPage::Updates => rsx! { UpdatesSection { view: view.updates } },
+                SettingsPage::Licenses => rsx! { crate::licenses::LicensesPage { view: view.licenses } },
+                SettingsPage::Diagnostics => rsx! { crate::diagnostics::DiagnosticsPage { view: view.diagnostics, agent_feedback: view.agent_feedback } },
                 SettingsPage::PairedDevices => rsx! {
                     AccessRequestsSection { view: view.clone() }
                     crate::pairing::MachineOffersSection { view: view.clone() }
@@ -253,8 +255,15 @@ fn GeneralPage(view: SettingsView, loops: LoopsView) -> Element {
         if let Some(permissions) = view.permissions.clone() {
             PermissionsSection { view: permissions }
         }
-        if let Some(keep_awake) = view.keep_awake.clone() {
-            KeepAwakeSection { view: keep_awake }
+        if view.keep_awake.is_some() || view.power.is_some() {
+            SettingsSection { title: "Power".to_owned(),
+                if let Some(keep_awake) = view.keep_awake.clone() {
+                    KeepAwakeRows { view: keep_awake }
+                }
+                if let Some(power) = view.power.clone() {
+                    crate::power_settings::PowerRows { view: power }
+                }
+            }
         }
         SettingsSection { title: "Search".to_owned(),
             ValueRow {
@@ -490,29 +499,27 @@ fn AutomationLimitSection(view: AutomationLimitView) -> Element {
 /// "Keep this Mac awake": the switch, its status, and why it does not work or was refused.
 /// app-core's view decides every word.
 #[component]
-fn KeepAwakeSection(view: KeepAwakeView) -> Element {
+fn KeepAwakeRows(view: KeepAwakeView) -> Element {
     rsx! {
-        SettingsSection { title: "Power".to_owned(),
-            PlainRow {
-                id: "general-keep-awake",
-                label: view.title.clone(),
-                description: view.explanation.clone(),
-                div { class: "ws-inline", aria_busy: if view.busy { "true" } else { "false" },
-                    span { role: "status",
-                        Pill { label: view.status.clone(), tone: view.tone }
-                    }
-                    crate::common::Switch {
-                        label: view.title.clone(),
-                        on: view.enabled,
-                        enabled: view.can_change,
-                        reason: view.change_disabled_reason.clone(),
-                        onchange: move |enabled: bool| send(Intent::SetKeepAwake { enabled }),
-                    }
+        PlainRow {
+            id: "general-keep-awake",
+            label: view.title.clone(),
+            description: view.explanation.clone(),
+            div { class: "ws-inline", aria_busy: if view.busy { "true" } else { "false" },
+                span { role: "status",
+                    Pill { label: view.status.clone(), tone: view.tone }
+                }
+                crate::common::Switch {
+                    label: view.title.clone(),
+                    on: view.enabled,
+                    enabled: view.can_change,
+                    reason: view.change_disabled_reason.clone(),
+                    onchange: move |enabled: bool| send(Intent::SetKeepAwake { enabled }),
                 }
             }
-            if let Some(error) = &view.error {
-                div { class: "ws-note ws-error", role: "alert", "{error}" }
-            }
+        }
+        if let Some(error) = &view.error {
+            div { class: "ws-note ws-error", role: "alert", "{error}" }
         }
     }
 }
@@ -737,6 +744,7 @@ fn UpdatesSection(view: ot_app_core::UpdatesView) -> Element {
                 }
             }
         }
+        crate::licenses::LicensesRow {}
         SettingsSection { title: "Release track".to_owned(),
             SegmentedRow {
                 id: "updates-track",
