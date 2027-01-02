@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use ot_api::domain::UnixMillis;
+use ot_api::domain::{AccessDefaults, ChatAccess, DriverCapabilities, RepositoryId, UnixMillis};
 use ot_api::{
     ApiError, SessionImportProgress, SessionImportRequest, SessionImportRow, SessionImportRowKind,
     SessionImportScan, SessionImportSkip, SessionImportSourceCount, SessionImportState,
@@ -23,6 +23,7 @@ use ot_session_import::{
     Control, GitProbe, PickerRow, Placer, Report, RowKind, Scan, SessionMeta, SessionSource,
     import_sessions, imported_pairs, known_checkouts, scan,
 };
+use ot_store::StoreError;
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
@@ -336,6 +337,11 @@ impl Service {
         self.session_imports.inner().progress.total = count(total);
 
         let placer = Placer::new(Git::new("git"));
+        let defaults = self
+            .store
+            .access_defaults()
+            .await
+            .map_err(|err| ApiError::Internal(err.to_string()))?;
         let mut base = Report::default();
         for source in &sources {
             let Some(metas) = by_source.remove(source.id()) else {
@@ -348,11 +354,14 @@ impl Service {
             };
             let caps = self.drivers.capabilities_of(source.id());
             let listed_model = |recorded: &str| self.drivers.listed_model(caps.as_ref()?, recorded);
+            let default_access =
+                |repository| Some(imported_access(&defaults, caps.as_ref()?, repository));
             let control = Control {
                 cancel: Some(cancel),
                 on_session: Some(&on_session),
                 pause: self.config.session_import_pause,
                 listed_model: Some(&listed_model),
+                default_access: Some(&default_access),
             };
             let report = import_sessions(&self.store, &**source, metas, &placer, &control)
                 .await
@@ -368,6 +377,19 @@ impl Service {
             }
         }
         Ok(())
+    }
+
+    /// Once: give the threads imported before imports took the default permission mode that mode,
+    /// where they are still Supervised and apex has run no turn in them. `None` when it has
+    /// already run.
+    pub async fn raise_imported_access(&self) -> Result<Option<u64>, StoreError> {
+        let defaults = self.store.access_defaults().await?;
+        self.store
+            .raise_imported_access(|driver, repository| {
+                let caps = self.drivers.capabilities_of(driver)?;
+                Some(imported_access(&defaults, &caps, repository))
+            })
+            .await
     }
 
     /// `sessionImport.cancel`: stop before the next session.
@@ -393,6 +415,53 @@ impl Service {
         save_json(file, &saved)
             .map_err(|err| ApiError::Internal(format!("cannot save the setting: {err}")))?;
         self.session_imports.inner().saved = saved;
+        Ok(())
+    }
+}
+
+/// The mode an imported thread of `repository` gets on the driver `caps` describes: the default for
+/// the repository, lowered to what the driver offers, and Supervised when no default is set or the
+/// driver offers nothing at or below it.
+fn imported_access(
+    defaults: &AccessDefaults,
+    caps: &DriverCapabilities,
+    repository: RepositoryId,
+) -> ChatAccess {
+    defaults
+        .resolve(&[repository])
+        .and_then(|(wanted, _)| caps.access_for(wanted))
+        .unwrap_or(ChatAccess::Supervised)
+}
+
+#[cfg(test)]
+mod tests {
+    use anyhow::Context as _;
+    use ot_agents::Drivers;
+
+    use super::*;
+
+    #[test]
+    fn a_driver_gets_the_highest_mode_it_offers_below_the_default() -> anyhow::Result<()> {
+        let repository = RepositoryId::new_v7();
+        let defaults = AccessDefaults {
+            global: Some(ChatAccess::Auto),
+            ..AccessDefaults::default()
+        };
+        let mut caps = Drivers::standard()
+            .capabilities_of("claude")
+            .context("claude")?;
+        caps.access_modes = ChatAccess::WITHOUT_AUTO.to_vec();
+        let got = imported_access(&defaults, &caps, repository);
+        assert!(got != ChatAccess::Auto && !got.exceeds(ChatAccess::Auto));
+        assert_eq!(Some(got), caps.access_for(ChatAccess::Auto));
+        assert_ne!(got, ChatAccess::Supervised);
+
+        // Nothing at or below the default: never a higher mode.
+        caps.access_modes = vec![ChatAccess::FullAccess];
+        assert_eq!(
+            imported_access(&defaults, &caps, repository),
+            ChatAccess::Supervised
+        );
         Ok(())
     }
 }

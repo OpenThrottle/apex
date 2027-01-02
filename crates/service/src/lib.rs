@@ -1252,6 +1252,16 @@ impl Service {
         // Before any turn goes on: the values of the secrets in threads' files are known again, and
         // the files that ran out while no otd ran are deleted.
         self.sweep_secret_files().await;
+        // Threads imported before imports took the default permission mode, once.
+        match self.raise_imported_access().await {
+            Ok(Some(raised)) if raised > 0 => {
+                tracing::info!(raised, "gave imported threads the default permission mode");
+            }
+            Ok(_) => {}
+            Err(err) => {
+                tracing::warn!(%err, "could not raise the imported threads' permission mode")
+            }
+        }
         // Worktrees prepared for messages the last otd never got.
         if let Err(err) = self.prepared.clear_leftovers().await {
             tracing::warn!(%err, "could not read the prepared worktrees left behind");

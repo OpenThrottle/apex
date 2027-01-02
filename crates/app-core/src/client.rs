@@ -2249,6 +2249,14 @@ pub trait AppClient: Send + Sync + 'static {
         id: ChatId,
         url: String,
     ) -> impl Future<Output = Fallible<Chat>> + Send;
+    /// Whether pull request activity wakes a chat (`chat.wakeOnPr`).
+    fn chat_wake_on_pr(&self, id: ChatId) -> impl Future<Output = Fallible<bool>> + Send;
+    /// Switch that on or off (`chat.setWakeOnPr`).
+    fn chat_set_wake_on_pr(
+        &self,
+        id: ChatId,
+        on: bool,
+    ) -> impl Future<Output = Fallible<bool>> + Send;
     /// Put the pinned chats in the order of `ids`; returns the pinned ids in their new order
     /// (`chat.pinReorder`).
     fn chat_pin_reorder(
@@ -6311,6 +6319,18 @@ impl AppClient for ot_client::Client {
 
     async fn chat_unlink_pull_request(&self, id: ChatId, url: String) -> Fallible<Chat> {
         OtApiClient::chat_unlink_pull_request(self, id, url)
+            .await
+            .map_err(failure)
+    }
+
+    async fn chat_wake_on_pr(&self, id: ChatId) -> Fallible<bool> {
+        OtApiClient::chat_wake_on_pr(self, id)
+            .await
+            .map_err(failure)
+    }
+
+    async fn chat_set_wake_on_pr(&self, id: ChatId, on: bool) -> Fallible<bool> {
+        OtApiClient::chat_set_wake_on_pr(self, id, on)
             .await
             .map_err(failure)
     }

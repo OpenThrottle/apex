@@ -167,6 +167,8 @@ struct State {
     /// The keep-awake setting, as the daemon would report it, and why the next change is refused.
     keep_awake: KeepAwakeSetting,
     keep_awake_refusal: Option<String>,
+    /// The chats with "Wake on PR activity" switched off.
+    wake_off: std::collections::HashSet<ChatId>,
     /// Screen Recording as otd reports it, and what it becomes once asked.
     screen_recording: PermissionState,
     screen_recording_after_ask: PermissionState,
@@ -547,6 +549,7 @@ impl MemoryDaemon {
                         ..KeepAwakeSetting::default()
                     },
                     keep_awake_refusal: None,
+                    wake_off: Default::default(),
                     screen_recording: PermissionState::NotGranted,
                     screen_recording_after_ask: PermissionState::Granted,
                     textgen: demo_textgen(),
@@ -5875,6 +5878,22 @@ impl AppClient for MemoryDaemon {
             chat.pull_requests.retain(|pr| pr.url != url);
             Ok(())
         })
+    }
+
+    async fn chat_wake_on_pr(&self, id: ChatId) -> Fallible<bool> {
+        self.reach()?;
+        Ok(!self.state().wake_off.contains(&id))
+    }
+
+    async fn chat_set_wake_on_pr(&self, id: ChatId, on: bool) -> Fallible<bool> {
+        self.reach()?;
+        let mut state = self.state();
+        if on {
+            state.wake_off.remove(&id);
+        } else {
+            state.wake_off.insert(id);
+        }
+        Ok(on)
     }
 
     async fn chat_pin_reorder(&self, ids: Vec<ChatId>) -> Fallible<Vec<ChatId>> {

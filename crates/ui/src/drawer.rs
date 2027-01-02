@@ -3,6 +3,7 @@
 //! only draws.
 
 use dioxus::prelude::*;
+use ot_app_core::conversation::WakeOnPrView;
 use ot_app_core::dev_servers::DEV_SERVERS_TITLE;
 use ot_app_core::drawer::{
     ActivityView, ChildAgentRowView, ContextView, CostView, DrawerView, EnvironmentRow, SessionView,
@@ -16,6 +17,7 @@ use ot_app_core::{
 use crate::common::{Banner, Dot, Icon, send};
 use crate::open_in_tab::tab_attr;
 use crate::properties::{Properties, PropertyRows};
+use crate::settings_rows::PlainRow;
 
 const ICON_BRANCH: &str = "M6 3v12M18 9a3 3 0 1 0 0-6a3 3 0 0 0 0 6zM6 21a3 3 0 1 0 0-6a3 3 0 0 0 0 6zM18 9a9 9 0 0 1-9 9";
 const ICON_CLOSE: &str = "M6 6l12 12M18 6L6 18";
@@ -183,6 +185,9 @@ fn ThreadProperties(properties: ThreadPropertiesView) -> Element {
         if !properties.work.is_empty() {
             div { class: "drawer-section thread-props",
                 Properties { title: "Work in OpenThrottle", rows: properties.work.clone() }
+                if let Some(wake) = &properties.wake_on_pr {
+                    WakeOnPr { wake: wake.clone() }
+                }
             }
         }
         if !properties.files.is_empty() {
@@ -256,6 +261,33 @@ fn ThreadProperties(properties: ThreadPropertiesView) -> Element {
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+/// The thread's "Wake on PR activity" switch, under its pull requests.
+#[component]
+fn WakeOnPr(wake: WakeOnPrView) -> Element {
+    rsx! {
+        div { class: "wake-on-pr",
+            PlainRow {
+                id: "wake-on-pr",
+                label: wake.label.clone(),
+                description: wake.description.clone(),
+                input {
+                    r#type: "checkbox",
+                    role: "switch",
+                    class: "ws-switch",
+                    "data-action": "wake-on-pr",
+                    checked: wake.on,
+                    disabled: !wake.can_toggle,
+                    "data-tip": wake.disabled_reason.clone(),
+                    aria_checked: if wake.on { "true" } else { "false" },
+                    aria_labelledby: "wake-on-pr-title",
+                    aria_describedby: "wake-on-pr-desc",
+                    onchange: move |event| send(Intent::SetWakeOnPr { on: event.checked() }),
                 }
             }
         }

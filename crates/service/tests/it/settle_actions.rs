@@ -534,9 +534,17 @@ async fn a_script_stopped_by_a_shutdown_is_reported_by_the_next_start() -> anyho
     let next = Service::open(&app.dir.path().join("otd.db"), config(app.dir.path())).await?;
     let (stop, shutdown) = watch::channel(false);
     next.spawn_worker(shutdown).await?;
-    until("it is reported", || !next.host_notices().is_empty()).await?;
+    // Only the script's notices: a nearly full disk on this machine raises one of its own.
+    let reported = || -> Vec<String> {
+        next.host_notices()
+            .into_iter()
+            .filter(|notice| notice.kind == HostNoticeKind::SettleScript)
+            .map(|notice| notice.title)
+            .collect()
+    };
+    until("it is reported", || !reported().is_empty()).await?;
     tokio::time::sleep(QUIET).await;
-    let titles: Vec<_> = next.host_notices().into_iter().map(|n| n.title).collect();
+    let titles = reported();
     assert_eq!(titles, ["Long failed"]);
     assert_eq!(std::fs::read_to_string(&runs)?.lines().count(), 1);
     stop.send(true)?;

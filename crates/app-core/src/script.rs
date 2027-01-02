@@ -4201,6 +4201,12 @@ fn expand(raw: &str, shot_dir: &std::path::Path) -> Result<Vec<(String, Step)>, 
             arg.parse().unwrap_or(1),
             Gesture::Click,
         )),
+        // The thread details column's "Wake on PR activity" switch.
+        "wakeonpr" => one(Step::Gesture(
+            "[data-action=wake-on-pr]".to_owned(),
+            1,
+            Gesture::Click,
+        )),
         "prquery" => one(Step::PullRequestsInputs(vec![
             crate::pull_requests_page::PullRequestsInput::QueryCommitted {
                 text: arg.to_owned(),

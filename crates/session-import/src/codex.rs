@@ -28,13 +28,12 @@ use sqlx::Connection;
 use sqlx::sqlite::SqliteConnectOptions;
 
 use crate::claude::parse_time;
-use crate::source::{Item, Session, SessionMeta, SessionSource, Turn, cut};
+use crate::source::{
+    Item, META_SCAN_LINES, Session, SessionMeta, SessionSource, Turn, cut, is_plan_run,
+};
 
 /// The source id: the driver id of Codex.
 pub const SOURCE_ID: &str = "codex";
-
-/// Lines of a rollout read looking for its working folder.
-const META_SCAN_LINES: usize = 50;
 
 /// Top-level line types that are known (and read or deliberately ignored).
 const KNOWN_LINES: [&str; 4] = ["session_meta", "turn_context", "response_item", "event_msg"];
@@ -189,23 +188,41 @@ fn parse_rollout(text: &str) -> anyhow::Result<Session> {
     Ok(session)
 }
 
-/// What the first lines of a rollout say: its `session_meta` `id` and `cwd`.
-fn first_meta(file: &Path) -> (Option<String>, Option<String>) {
+/// What the first lines of a rollout say: its `session_meta` `id` and `cwd`, and whether its
+/// first prompt is a plan run's.
+fn first_meta(file: &Path) -> (Option<String>, Option<String>, bool) {
     let Ok(f) = std::fs::File::open(file) else {
-        return (None, None);
+        return (None, None, false);
     };
-    BufReader::new(f)
+    let (mut meta, mut plan_run) = (None, None);
+    for entry in BufReader::new(f)
         .lines()
         .take(META_SCAN_LINES)
         .map_while(Result::ok)
         .filter_map(|l| serde_json::from_str::<Value>(&l).ok())
-        .find(|e| e["type"] == "session_meta")
-        .map_or((None, None), |e| {
-            (
-                e["payload"]["id"].as_str().map(str::to_owned),
-                e["payload"]["cwd"].as_str().map(str::to_owned),
-            )
-        })
+    {
+        let payload = &entry["payload"];
+        if meta.is_none() && entry["type"] == "session_meta" {
+            meta = Some((
+                payload["id"].as_str().map(str::to_owned),
+                payload["cwd"].as_str().map(str::to_owned),
+            ));
+        } else if plan_run.is_none()
+            && entry["type"] == "response_item"
+            && payload["type"] == "message"
+            && payload["role"] == "user"
+        {
+            let prompt = message_text(&payload["content"], "input_text");
+            if !is_injected(&prompt) {
+                plan_run = Some(is_plan_run(&prompt));
+            }
+        }
+        if meta.is_some() && plan_run.is_some() {
+            break;
+        }
+    }
+    let (id, cwd) = meta.unwrap_or_default();
+    (id, cwd, plan_run.unwrap_or(false))
 }
 
 fn rollouts(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
@@ -323,7 +340,7 @@ impl SessionSource for CodexSource {
         let index = index_titles(&self.home.join("session_index.jsonl"));
         let mut found = Vec::new();
         for file in files {
-            let (id, folder) = first_meta(&file);
+            let (id, folder, plan_run) = first_meta(&file);
             let stem = file
                 .file_stem()
                 .and_then(|s| s.to_str())
@@ -349,6 +366,7 @@ impl SessionSource for CodexSource {
                 native_id,
                 folder: folder.map(PathBuf::from),
                 last_active,
+                plan_run,
                 path: file,
             });
         }

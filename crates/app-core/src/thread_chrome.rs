@@ -16,7 +16,7 @@ use crate::PropertyRowView;
 use crate::chat_changes::{ChangesInput, ChangesView};
 use crate::chat_list::RowAction;
 use crate::common::Tone;
-use crate::conversation::ActivityVisibility;
+use crate::conversation::{ActivityVisibility, WakeOnPrView};
 use crate::dev_servers::DevServerRowView;
 use crate::drawer::{ContextView, SessionView};
 use crate::route_toolbar::{
@@ -439,6 +439,8 @@ pub struct ThreadPropertiesView {
     pub branch: Option<BranchRowView>,
     /// "Work in OpenThrottle": the plan, its progress and the pull requests.
     pub work: Vec<PropertyRowView>,
+    /// The switch under the pull requests: only with an open one, and while their rows show.
+    pub wake_on_pr: Option<WakeOnPrView>,
     /// Up to [`CHANGED_FILES_SHOWN`] files, each opening the changes at it.
     pub files: Vec<ChangedFileRowView>,
     /// "Review all 12 files" when there are more than shown, else "Review changes" when any.
@@ -468,6 +470,8 @@ pub struct PropertiesInput<'a> {
     pub branch: Option<&'a str>,
     pub plan: Option<&'a PlanLink>,
     pub pull_requests: &'a [ChatPullRequest],
+    /// The thread's "Wake on PR activity" switch, once read.
+    pub wake_on_pr: Option<WakeOnPrView>,
     pub changes: &'a ChangesView,
     /// A turn can be stopped with Esc.
     pub can_stop: bool,
@@ -642,6 +646,10 @@ pub fn properties(input: &PropertiesInput<'_>) -> ThreadPropertiesView {
         warning: input.session.and_then(|s| s.warning.clone()),
         branch,
         work,
+        wake_on_pr: input
+            .wake_on_pr
+            .clone()
+            .filter(|_| pull_requests.iter().any(|pr| pr.merged_at.is_none())),
         files,
         review,
         allowed,
@@ -1018,6 +1026,7 @@ mod tests {
             branch: Some("fix/otd-startup"),
             plan: None,
             pull_requests: &[],
+            wake_on_pr: None,
             changes: &changes,
             can_stop: true,
             allowed: &[],
@@ -1078,6 +1087,7 @@ mod tests {
             branch: None,
             plan: None,
             pull_requests: &[],
+            wake_on_pr: None,
             changes: &changes,
             can_stop: false,
             allowed: &[],
@@ -1125,6 +1135,7 @@ mod tests {
             branch: None,
             plan: None,
             pull_requests: &[],
+            wake_on_pr: None,
             changes: &changes,
             can_stop: false,
             allowed,
@@ -1172,6 +1183,7 @@ mod tests {
             branch: Some("  "),
             plan: None,
             pull_requests: &[],
+            wake_on_pr: None,
             changes: &changes,
             can_stop: false,
             allowed: &[],
@@ -1207,6 +1219,7 @@ mod tests {
             branch: None,
             plan: Some(&plan),
             pull_requests: &[pr],
+            wake_on_pr: None,
             changes: &changes,
             can_stop: false,
             allowed: &[],
@@ -1244,6 +1257,7 @@ mod tests {
             branch: None,
             plan: None,
             pull_requests: &[],
+            wake_on_pr: None,
             changes: &changes,
             can_stop: false,
             allowed: &[],
@@ -1278,6 +1292,7 @@ mod tests {
             branch: Some("feat/x"),
             plan: None,
             pull_requests: &[],
+            wake_on_pr: None,
             changes: &changes,
             can_stop: true,
             allowed: &[],
@@ -1330,6 +1345,7 @@ mod tests {
             branch: None,
             plan: None,
             pull_requests: &[],
+            wake_on_pr: None,
             changes: &many,
             can_stop: false,
             allowed: &[],
@@ -1376,5 +1392,51 @@ mod tests {
                 ("Zen", Some(true)),
             ]
         );
+    }
+
+    #[test]
+    fn wake_on_pr_shows_only_with_an_open_pull_request() {
+        let changes = ChangesView::default();
+        let pr = |merged: bool| ChatPullRequest {
+            repository_id: RepositoryId::new_v7(),
+            url: "https://example.com/pull/12".to_owned(),
+            number: Some(12),
+            merged_at: merged.then_some(UnixMillis(1)),
+        };
+        let shown = |pull_requests: &[ChatPullRequest], details: ThreadDetails| {
+            properties(&PropertiesInput {
+                status: None,
+                project: None,
+                session: None,
+                context: None,
+                started_at_ms: None,
+                branch: None,
+                plan: None,
+                pull_requests,
+                wake_on_pr: Some(WakeOnPrView {
+                    label: "Wake on PR activity".to_owned(),
+                    description: String::new(),
+                    on: true,
+                    can_toggle: true,
+                    disabled_reason: None,
+                }),
+                changes: &changes,
+                can_stop: false,
+                allowed: &[],
+                secrets: &[],
+                now_ms: 0,
+                dev_servers: Vec::new(),
+                shown: details,
+            })
+            .wake_on_pr
+            .is_some()
+        };
+        assert!(shown(&[pr(false)], ThreadDetails::default()));
+        assert!(shown(&[pr(true), pr(false)], ThreadDetails::default()));
+        assert!(!shown(&[], ThreadDetails::default()));
+        assert!(!shown(&[pr(true)], ThreadDetails::default()));
+        let mut hidden = ThreadDetails::default();
+        hidden.set(crate::thread_details::ThreadDetail::PullRequests, false);
+        assert!(!shown(&[pr(false)], hidden));
     }
 }

@@ -11,7 +11,7 @@ use ot_loop::{
 };
 use ot_store::domain::{
     ChatAccess, ChatId, CheckoutKind, NewChat, NewCheckout, NewPlan, NewRepository, PlanId,
-    Repository, RunId, RunStatus,
+    Repository, RunId, RunStatus, UnixMillis,
 };
 use ot_store::{Change, ChatStreamItem, Store};
 use tokio_util::sync::CancellationToken;
@@ -47,6 +47,14 @@ impl Fixture {
         url: &str,
         number: Option<i64>,
     ) -> anyhow::Result<ChatId> {
+        let chat = self.chat().await?;
+        self.store
+            .upsert_chat_pull_request(chat, self.repository.id, url, number)
+            .await?;
+        Ok(chat)
+    }
+
+    async fn chat(&self) -> anyhow::Result<ChatId> {
         let checkout = self
             .store
             .list_checkouts(Some(self.repository.id))
@@ -66,9 +74,6 @@ impl Fixture {
                 access: ChatAccess::Supervised,
                 targets: vec![checkout.id],
             })
-            .await?;
-        self.store
-            .upsert_chat_pull_request(chat.id, self.repository.id, url, number)
             .await?;
         Ok(chat.id)
     }
@@ -460,5 +465,159 @@ async fn a_plan_run_pull_request_never_starts_a_turn() -> anyhow::Result<()> {
             .iter()
             .all(|(subject, _, woke)| *subject == PrWatchSubject::Run(run) && !woke)
     );
+    Ok(())
+}
+
+impl Fixture {
+    /// A chat linked to [`CHAT_PR`] the way the watch links a checkout's branch.
+    async fn branch_linked_chat(&self, imported: bool) -> anyhow::Result<ChatId> {
+        let chat = self.chat().await?;
+        assert!(
+            self.store
+                .link_branch_pull_request(chat, self.repository.id, "feat", CHAT_PR, Some(4))
+                .await?
+        );
+        if imported {
+            sqlx::query(
+                "UPDATE chats SET imported_driver = driver, imported_session_id = id
+                 WHERE id = ?1",
+            )
+            .bind(chat.to_string())
+            .execute(self.store.pool())
+            .await?;
+        }
+        // Keeps link and activity times apart.
+        tokio::time::sleep(Duration::from_millis(3)).await;
+        Ok(chat)
+    }
+
+    /// An open pull request the watch has looked at once, then one that conflicts.
+    async fn conflict(&self, sink: &Arc<Recorder>) -> anyhow::Result<WatchReport> {
+        self.forge
+            .set_numbered_pull_request(4, PullRequestState::Open, CHAT_PR);
+        self.forge.set_activity(4, activity("aaa"));
+        self.watch_with(sink).await?;
+        let mut next = activity("aaa");
+        next.conflicting = true;
+        self.forge.set_activity(4, next);
+        self.watch_with(sink).await
+    }
+}
+
+#[tokio::test]
+async fn one_conflict_sends_one_message_however_many_threads_are_linked() -> anyhow::Result<()> {
+    let fx = fixture().await?;
+    let older = fx.branch_linked_chat(false).await?;
+    let latest = fx.branch_linked_chat(false).await?;
+    for _ in 0..9 {
+        fx.branch_linked_chat(true).await?;
+    }
+    let sink = Arc::new(Recorder::default());
+
+    let report = fx.conflict(&sink).await?;
+    assert_eq!((report.asked, report.events, report.woken), (1, 1, 1));
+    let woken: Vec<_> = sink.woken().into_iter().map(|(id, _)| id).collect();
+    assert_eq!(woken, [latest]);
+    assert_ne!(older, latest);
+    assert_eq!(sink.notified().len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_explicit_link_wins_over_a_more_recently_active_branch_link() -> anyhow::Result<()> {
+    let fx = fixture().await?;
+    fx.chat_with_pull_request(CHAT_PR, Some(4)).await?;
+    tokio::time::sleep(Duration::from_millis(3)).await;
+    let explicit = fx.chat_with_pull_request(CHAT_PR, Some(4)).await?;
+    tokio::time::sleep(Duration::from_millis(3)).await;
+    fx.branch_linked_chat(false).await?;
+    let sink = Arc::new(Recorder::default());
+
+    fx.conflict(&sink).await?;
+    let woken: Vec<_> = sink.woken().into_iter().map(|(id, _)| id).collect();
+    assert_eq!(woken, [explicit]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn imported_branch_links_wake_nobody_but_the_event_is_told() -> anyhow::Result<()> {
+    let fx = fixture().await?;
+    fx.branch_linked_chat(true).await?;
+    fx.branch_linked_chat(true).await?;
+    let sink = Arc::new(Recorder::default());
+
+    let report = fx.conflict(&sink).await?;
+    assert_eq!((report.events, report.woken), (1, 0));
+    assert!(sink.woken().is_empty());
+    let notified = sink.notified();
+    assert_eq!(notified.len(), 1);
+    assert!(!notified[0].2);
+    assert!(fx.store.pr_watch_seen(&format!("pr:{CHAT_PR}")).await?);
+    assert_eq!(fx.watch_with(&sink).await?.events, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_changed_choice_of_thread_does_not_send_the_event_again() -> anyhow::Result<()> {
+    let fx = fixture().await?;
+    let first = fx.branch_linked_chat(false).await?;
+    let sink = Arc::new(Recorder::default());
+    fx.conflict(&sink).await?;
+
+    fx.chat_with_pull_request(CHAT_PR, Some(4)).await?;
+    let again = fx.watch_with(&sink).await?;
+    assert_eq!((again.events, again.woken), (0, 0));
+    let woken: Vec<_> = sink.woken().into_iter().map(|(id, _)| id).collect();
+    assert_eq!(woken, [first]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_merge_is_recorded_on_every_linked_thread() -> anyhow::Result<()> {
+    let fx = fixture().await?;
+    let chats = [
+        fx.chat_with_pull_request(CHAT_PR, Some(4)).await?,
+        fx.branch_linked_chat(false).await?,
+        fx.branch_linked_chat(true).await?,
+    ];
+    fx.forge
+        .set_numbered_pull_request(4, PullRequestState::Merged, CHAT_PR);
+
+    let report = fx.watch().await?;
+    assert_eq!((report.asked, report.merged), (1, 3));
+    for chat in chats {
+        assert!(
+            fx.store.chat_pull_requests(chat).await?[0]
+                .merged_at
+                .is_some()
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_first_pass_after_the_key_change_wakes_nobody() -> anyhow::Result<()> {
+    let fx = fixture().await?;
+    let chat = fx.chat_with_pull_request(CHAT_PR, Some(4)).await?;
+    // What an earlier version recorded, under its per-thread subject.
+    fx.store
+        .record_pr_watch_event(
+            &format!("chat:{chat}:{CHAT_PR}"),
+            "baseline",
+            "baseline",
+            true,
+            UnixMillis::now(),
+        )
+        .await?;
+    fx.forge
+        .set_numbered_pull_request(4, PullRequestState::Open, CHAT_PR);
+    let mut conflicting = activity("aaa");
+    conflicting.conflicting = true;
+    fx.forge.set_activity(4, conflicting);
+    let sink = Arc::new(Recorder::default());
+
+    let report = fx.watch_with(&sink).await?;
+    assert_eq!((report.events, report.woken), (0, 0));
+    assert!(sink.woken().is_empty() && sink.notified().is_empty());
     Ok(())
 }

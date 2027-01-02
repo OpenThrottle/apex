@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT c.id AS \"id!\", c.driver AS \"driver!\", k.repository_id AS \"repository_id!\"\n               FROM chats c\n               JOIN repository_checkouts k ON k.id = json_extract(c.targets, '$[0]')\n               WHERE c.imported_driver IS NOT NULL AND c.import_history_reason IS NULL\n                 AND c.access = ?1\n                 AND c.import_turn_count =\n                     (SELECT count(*) FROM chat_turns t WHERE t.chat_id = c.id)\n                 AND NOT EXISTS (SELECT 1 FROM chat_turns t\n                                 WHERE t.chat_id = c.id AND t.job_id IS NOT NULL)",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chats",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "driver!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "chats",
+            "name": "driver"
+          }
+        }
+      },
+      {
+        "name": "repository_id!",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "repository_checkouts",
+            "name": "repository_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "a015e7dc9725581213c3e82bfc25536f945fec572897eed245be4e114f68f235"
+}

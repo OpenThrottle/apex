@@ -3,11 +3,20 @@
 //!
 //! It is a job (`pr_watch`) that otd queues on an interval. Each pass reads the unmerged pull
 //! requests from the store, asks the forge about each by number from the repository's primary
-//! checkout, and records a merge once (`set_chat_pr_merged`, `set_run_pr_merged`), which tells
-//! clients. Watching ends by age, not by a closed state: a closed pull request can be reopened and
+//! checkout (once for all the threads linked to it), and records a merge once on every linked
+//! thread and run (`set_chat_pr_merged`, `set_run_pr_merged`), which tells clients.
+//!
+//! A failed check, review or conflict on an open pull request is recorded once per pull request
+//! (subject `pr:<url>`) and wakes at most one thread: among those not deleted or archived with
+//! the switch on, the one linked explicitly (newest link first), else the most recently active
+//! one linked by its branch. An imported thread is never woken through a branch link. A run is
+//! only told about (OT plan 01a2d3cf).
+//!
+//! Watching ends by age, not by a closed state: a closed pull request can be reopened and
 //! merged. A forge that cannot be resolved or asked, or a repository with no folder, skips that
 //! pull request until the next pass; it never fails the job.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -15,7 +24,7 @@ use std::time::Duration;
 use ot_git::Git;
 use ot_jobs::{Handler, HandlerError, Job, Jobs, JobsError};
 use ot_store::domain::{ChatId, CheckoutKind, RepositoryId, RunId, UnixMillis, pr_number};
-use ot_store::{Store, StoreError};
+use ot_store::{Store, StoreError, UnmergedChatPullRequest};
 use tokio_util::sync::CancellationToken;
 
 use crate::forge::{
@@ -33,8 +42,8 @@ pub const PR_WATCH_MAX_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 /// How the watch decides what to ask about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PrWatchConfig {
-    /// A pull request recorded (chat) or settled (run) longer ago than this is no longer asked
-    /// about.
+    /// A pull request whose newest chat link, or whose run's settling, is older than this is no
+    /// longer asked about.
     pub max_age: Duration,
 }
 
@@ -201,53 +210,66 @@ impl PullRequestWatcher {
         let max_age = i64::try_from(self.config.max_age.as_millis()).unwrap_or(i64::MAX);
         let since = UnixMillis(UnixMillis::now().0.saturating_sub(max_age));
 
-        for chat in self.store.unmerged_chat_pull_requests(since).await? {
+        let chats = self.store.unmerged_chat_pull_requests(since).await?;
+        for links in by_pull_request(chats) {
             if cancel.is_cancelled() {
                 return Err(WatchError::Cancelled);
             }
-            let Some(number) = chat.number.or_else(|| pr_number(&chat.url)) else {
-                tracing::debug!(chat_id = %chat.chat_id, url = %chat.url, "pr_watch: no number");
+            let Some(first) = links.first() else {
+                continue;
+            };
+            let Some(number) = links
+                .iter()
+                .find_map(|link| link.number)
+                .or_else(|| pr_number(&first.url))
+            else {
+                tracing::debug!(url = %first.url, "pr_watch: no number");
                 report.skipped += 1;
                 continue;
             };
             let Some((answer, forge, dir)) = self
-                .ask(chat.repository_id, number, cancel, &mut report)
+                .ask(first.repository_id, number, cancel, &mut report)
                 .await?
             else {
                 continue;
             };
-            // The chat may name a pull request in another repository than the one asked.
-            if !same_url(&answer.url, &chat.url) {
+            // A chat may name a pull request in another repository than the one asked.
+            if !same_url(&answer.url, &first.url) {
                 tracing::debug!(
-                    chat_id = %chat.chat_id,
-                    url = %chat.url,
+                    url = %first.url,
                     answered = %answer.url,
                     "pr_watch: the forge answered about another pull request"
                 );
                 report.skipped += 1;
                 continue;
             }
-            if answer.state == PullRequestState::Merged
-                && self
-                    .store
-                    .set_chat_pr_merged(
-                        chat.chat_id,
-                        chat.repository_id,
-                        &chat.url,
-                        UnixMillis::now(),
-                    )
-                    .await?
-            {
-                report.merged += 1;
+            if answer.state == PullRequestState::Merged {
+                for link in &links {
+                    if self
+                        .store
+                        .set_chat_pr_merged(
+                            link.chat_id,
+                            link.repository_id,
+                            &link.url,
+                            UnixMillis::now(),
+                        )
+                        .await?
+                    {
+                        report.merged += 1;
+                    }
+                }
             } else if answer.state == PullRequestState::Open {
-                let subject = PrWatchSubject::Chat(chat.chat_id);
-                let key = format!("chat:{}:{}", chat.chat_id, chat.url);
+                let wake = self.chat_to_wake(&links).await?;
+                // With nobody to wake, the event is still told, as the first linked chat's.
+                let subject = PrWatchSubject::Chat(wake.unwrap_or(first.chat_id));
+                let key = format!("pr:{}", normalized_url(&first.url));
                 self.activity(
                     &forge,
                     &dir,
                     number,
                     &answer.url,
                     subject,
+                    wake,
                     &key,
                     cancel,
                     &mut report,
@@ -280,6 +302,7 @@ impl PullRequestWatcher {
                     run.pr_number,
                     &answer.url,
                     subject,
+                    None,
                     &key,
                     cancel,
                     &mut report,
@@ -332,8 +355,8 @@ impl PullRequestWatcher {
     /// Look at an open pull request's activity and act on what is new since the last pass: a
     /// failed check, a review or comment from someone else, a new conflict. The first look only
     /// records what is already there. Each event is recorded before it is acted on, so it is
-    /// acted on once. A chat with its switch on gets a message; a run, and a chat with it off,
-    /// only a notification.
+    /// acted on once. `wake` is the one chat that gets a message; without one (a run, or no chat
+    /// that takes a wake) there is only the notification.
     #[allow(clippy::too_many_arguments)]
     async fn activity(
         &self,
@@ -342,6 +365,7 @@ impl PullRequestWatcher {
         number: i64,
         url: &str,
         subject: PrWatchSubject,
+        wake: Option<ChatId>,
         key: &str,
         cancel: &CancellationToken,
         report: &mut WatchReport,
@@ -381,9 +405,7 @@ impl PullRequestWatcher {
             }
             report.events += 1;
             let mut woke = false;
-            if let PrWatchSubject::Chat(chat_id) = subject
-                && self.chat_can_wake(chat_id).await?
-            {
+            if let Some(chat_id) = wake {
                 match sink.wake(chat_id, event.message.clone()).await {
                     Ok(()) => {
                         woke = true;
@@ -398,6 +420,35 @@ impl PullRequestWatcher {
             sink.notify(subject, &event, woke).await;
         }
         Ok(())
+    }
+
+    /// The one thread an event on a pull request wakes, among those linked to it (`links`): one
+    /// linked explicitly (branch `''`), newest link first, else the most recently active one
+    /// linked by its branch. An imported thread is never woken through a branch link. `None` when
+    /// no thread qualifies.
+    async fn chat_to_wake(
+        &self,
+        links: &[UnmergedChatPullRequest],
+    ) -> Result<Option<ChatId>, WatchError> {
+        let mut candidates: Vec<_> = links
+            .iter()
+            .filter(|link| link.branch.is_empty() || !link.imported)
+            .collect();
+        candidates.sort_by_key(|link| {
+            let explicit = link.branch.is_empty();
+            let newest = if explicit {
+                link.linked_at
+            } else {
+                link.active_at
+            };
+            std::cmp::Reverse((explicit, newest.0, link.chat_id.to_string()))
+        });
+        for link in candidates {
+            if self.chat_can_wake(link.chat_id).await? {
+                return Ok(Some(link.chat_id));
+            }
+        }
+        Ok(None)
     }
 
     /// Whether a thread takes a wake message: it is there, not archived, and its switch is on.
@@ -506,8 +557,29 @@ fn events_of(activity: &PullRequestActivity, url: &str) -> Vec<PrWatchEvent> {
 
 /// Whether two pull request addresses are the same, ignoring case and a trailing slash.
 fn same_url(a: &str, b: &str) -> bool {
-    a.trim_end_matches('/')
-        .eq_ignore_ascii_case(b.trim_end_matches('/'))
+    normalized_url(a) == normalized_url(b)
+}
+
+/// A pull request's address as compared: without a trailing slash, in lower case.
+fn normalized_url(url: &str) -> String {
+    url.trim_end_matches('/').to_ascii_lowercase()
+}
+
+/// The chats' links grouped by repository and address, in the order first seen.
+fn by_pull_request(links: Vec<UnmergedChatPullRequest>) -> Vec<Vec<UnmergedChatPullRequest>> {
+    let mut places = HashMap::new();
+    let mut groups: Vec<Vec<UnmergedChatPullRequest>> = Vec::new();
+    for link in links {
+        let pull_request = (link.repository_id.to_string(), normalized_url(&link.url));
+        let at = *places.entry(pull_request).or_insert_with(|| {
+            groups.push(Vec::new());
+            groups.len() - 1
+        });
+        if let Some(group) = groups.get_mut(at) {
+            group.push(link);
+        }
+    }
+    groups
 }
 
 impl Handler for PullRequestWatcher {

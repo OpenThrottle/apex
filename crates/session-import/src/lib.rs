@@ -12,9 +12,15 @@
 //!   re-run appends only the turns it has not got, never rewriting one, and skips a chat apex has
 //!   run a turn in since. A chat of the old the earlier Claude history import (id = session id) is
 //!   upgraded in place.
-//! * It arrives Settled and Supervised with the session's own times. When the session's folder is
-//!   a registered (or registrable) checkout root the chat targets it and has a `chat_sessions`
-//!   row, so it resumes in its own agent; otherwise it is history only, with the reason kept.
+//! * A session whose first prompt opens with the loop's task prompt is a plan run's own: the run
+//!   holds that work, so it is skipped, whatever its source, and one imported earlier is left as
+//!   it is. A scan knows it from the file's first lines and leaves it out of the picker's counts.
+//! * It arrives Settled with the session's own times. When the session's folder is a registered
+//!   (or registrable) checkout root the chat targets it and has a `chat_sessions` row, so it
+//!   resumes in its own agent, in the default permission mode the caller's
+//!   [`Control::default_access`] gives for its repository; otherwise it is history only, with the
+//!   reason kept. With no default, and when history only, it is Supervised, as its imported turns
+//!   always are.
 //! * The model is the id the agent's driver lists for the recorded one, when the caller's
 //!   [`Control::listed_model`] knows it; otherwise the recorded id.
 //! * The title is the one the session recorded, else derived from its first prompt.
@@ -37,7 +43,7 @@ pub use scan::{
     Probe, RowKind, Scan, imported_pairs, known_checkouts, scan,
 };
 pub use source::{Item, OUTPUT_MAX, Session, SessionMeta, SessionSource, Turn};
-pub use write::{Control, ListedModel, import_sessions, import_source};
+pub use write::{Control, DefaultAccess, ListedModel, import_sessions, import_source};
 
 /// What an import did, for the report.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

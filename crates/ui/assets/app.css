@@ -1699,6 +1699,7 @@ input[type="checkbox"]:not(.ws-switch):focus-visible { outline: 2px solid var(--
 .allowed-rule { display: flex; align-items: baseline; justify-content: space-between; gap: var(--ot-space-sm); padding: var(--ot-space-xxs) 0; }
 .allowed-rule-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--ot-font-size-mono); }
 .allowed-rule .link { flex: none; color: var(--ot-color-text-muted); }
+.wake-on-pr .ws-row { padding-left: 0; padding-right: 0; }
 .dev-server { display: flex; align-items: center; justify-content: space-between; gap: var(--ot-space-sm); padding: var(--ot-space-xxs) 0; }
 .dev-server-text { display: flex; flex-direction: column; flex: 1; min-width: 0; }
 .dev-server-url, .dev-server-source { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

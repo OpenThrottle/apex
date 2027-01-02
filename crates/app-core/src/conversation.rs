@@ -286,6 +286,25 @@ pub enum Event {
     SecretRemoveFailed {
         message: String,
     },
+    /// `chat.wakeOnPr` answered for [`Effect::LoadWakeOnPr`].
+    WakeOnPrLoaded {
+        chat_id: ChatId,
+        on: bool,
+    },
+    /// The "Wake on PR activity" switch.
+    WakeOnPrToggled {
+        on: bool,
+    },
+    /// `chat.setWakeOnPr` went through.
+    WakeOnPrSaved {
+        chat_id: ChatId,
+    },
+    /// `chat.setWakeOnPr` failed: the switch goes back from `on`.
+    WakeOnPrSaveFailed {
+        chat_id: ChatId,
+        on: bool,
+        message: Option<String>,
+    },
     /// Revoke the thread's "always allow" rule `rule_id`.
     RevokeRuleTapped {
         rule_id: ChatRuleId,
@@ -1962,6 +1981,10 @@ pub struct ConversationScreen {
     not_found: bool,
     /// The drawer's data as last read or streamed. Kept while offline, so a phone still shows it.
     session: Option<ChatSession>,
+    /// Whether pull request activity wakes the thread, as last read; `None` until then.
+    wake_on_pr: Option<bool>,
+    /// A `chat.setWakeOnPr` is out.
+    wake_saving: bool,
     /// A `sessionChanged` arrived on the current stream, so an older `chat.session` answer must
     /// not replace it.
     session_streamed: bool,
@@ -2050,6 +2073,17 @@ pub struct ConversationScreen {
     automation_grants: HashMap<(ChatTurnId, String), AutomationGrantedView>,
     /// Why the last answer to an open secret request was not taken. Never what was typed.
     secret_problems: HashMap<(ChatTurnId, String), String>,
+}
+
+/// The thread's "Wake on PR activity" switch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WakeOnPrView {
+    pub label: String,
+    pub description: String,
+    pub on: bool,
+    pub can_toggle: bool,
+    /// Why it cannot be changed now.
+    pub disabled_reason: Option<String>,
 }
 
 /// The strip above the composer while the thread has a goal.
@@ -2147,6 +2181,8 @@ impl ConversationScreen {
             error: None,
             not_found: false,
             session: None,
+            wake_on_pr: None,
+            wake_saving: false,
             session_streamed: false,
             clock: Clock::system(),
             home: None,
@@ -3409,6 +3445,7 @@ impl ConversationScreen {
                 effects.extend(self.load_children());
                 effects.extend(self.load_issue_links());
                 effects.extend(self.load_removed_captures());
+                effects.extend(self.chat_id.map(|chat_id| Effect::LoadWakeOnPr { chat_id }));
                 effects
             }
             Event::SessionLoaded {
@@ -3655,6 +3692,50 @@ impl ConversationScreen {
                 "Could not remove the secret",
                 message,
             ))],
+            Event::WakeOnPrLoaded { chat_id, on } => {
+                // A read that crossed a save would put the old value back.
+                if Some(chat_id) == self.chat_id && !self.wake_saving {
+                    self.wake_on_pr = Some(on);
+                }
+                Vec::new()
+            }
+            Event::WakeOnPrToggled { on } => {
+                let Some(chat_id) = self
+                    .chat_id
+                    .filter(|_| self.online && !self.wake_saving && self.wake_on_pr == Some(!on))
+                else {
+                    return Vec::new();
+                };
+                self.wake_on_pr = Some(on);
+                self.wake_saving = true;
+                vec![Effect::SetWakeOnPr { chat_id, on }]
+            }
+            Event::WakeOnPrSaved { chat_id } => {
+                if Some(chat_id) == self.chat_id {
+                    self.wake_saving = false;
+                }
+                Vec::new()
+            }
+            Event::WakeOnPrSaveFailed {
+                chat_id,
+                on,
+                message,
+            } => {
+                if Some(chat_id) != self.chat_id {
+                    return Vec::new();
+                }
+                self.wake_saving = false;
+                self.wake_on_pr = Some(!on);
+                message
+                    .map(|message| {
+                        Effect::Toast(Toast::error(
+                            "Could not change Wake on PR activity",
+                            message,
+                        ))
+                    })
+                    .into_iter()
+                    .collect()
+            }
             Event::RevokeRuleTapped { rule_id } => match self.chat_id.filter(|_| self.online) {
                 Some(chat_id)
                     if self
@@ -4122,6 +4203,21 @@ impl ConversationScreen {
             Some(chat_id) => vec![Effect::LoadRemovedCaptures { chat_id }],
             None => Vec::new(),
         }
+    }
+
+    /// The "Wake on PR activity" switch, once read. The details column shows it for a thread with
+    /// an open pull request.
+    #[must_use]
+    pub fn wake_on_pr(&self) -> Option<WakeOnPrView> {
+        self.wake_on_pr.map(|on| WakeOnPrView {
+            label: "Wake on PR activity".to_owned(),
+            description: "One thread is woken per pull request when a check fails, a review \
+                          arrives or it conflicts."
+                .to_owned(),
+            on,
+            can_toggle: self.online && !self.wake_saving,
+            disabled_reason: (!self.online).then(|| OFFLINE_REASON.to_owned()),
+        })
     }
 
     /// The chat has started and works in a folder, whose repository an issue is read from.
@@ -10060,6 +10156,54 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn wake_on_pr_saves_and_a_failed_save_puts_the_switch_back_and_says_why() {
+        let chat = chat("c", 1, false);
+        let mut screen = online(&chat);
+        assert_eq!(screen.wake_on_pr(), None, "nothing to show until read");
+        screen.update(Event::WakeOnPrLoaded {
+            chat_id: chat.id,
+            on: true,
+        });
+        let on = |screen: &ConversationScreen| screen.wake_on_pr().map(|w| (w.on, w.can_toggle));
+        assert_eq!(on(&screen), Some((true, true)));
+
+        assert_eq!(
+            screen.update(Event::WakeOnPrToggled { on: false }),
+            [Effect::SetWakeOnPr {
+                chat_id: chat.id,
+                on: false
+            }]
+        );
+        assert_eq!(on(&screen), Some((false, false)));
+        // A read that was already out does not undo the choice.
+        screen.update(Event::WakeOnPrLoaded {
+            chat_id: chat.id,
+            on: true,
+        });
+        assert_eq!(on(&screen), Some((false, false)));
+
+        let effects = screen.update(Event::WakeOnPrSaveFailed {
+            chat_id: chat.id,
+            on: false,
+            message: Some("no such chat".to_owned()),
+        });
+        assert_eq!(
+            effects,
+            [Effect::Toast(Toast::error(
+                "Could not change Wake on PR activity",
+                "no such chat".to_owned(),
+            ))]
+        );
+        assert_eq!(on(&screen), Some((true, true)));
+
+        screen.set_online(false);
+        assert_eq!(screen.update(Event::WakeOnPrToggled { on: false }), []);
+        let offline = screen.wake_on_pr().expect("still shown");
+        assert_eq!((offline.on, offline.can_toggle), (true, false));
+        assert_eq!(offline.disabled_reason.as_deref(), Some(OFFLINE_REASON));
+    }
+
+    #[test]
     fn the_properties_column_lists_the_rules_and_revoking_one_sends_its_effect() {
         let chat = chat("c", 1, false);
         let mut screen = online(&chat);
@@ -10298,7 +10442,8 @@ pub(crate) mod tests {
                     generation
                 },
                 Effect::LoadChatIssueLinks { chat_id: chat.id },
-                Effect::LoadRemovedCaptures { chat_id: chat.id }
+                Effect::LoadRemovedCaptures { chat_id: chat.id },
+                Effect::LoadWakeOnPr { chat_id: chat.id }
             ]
         );
         // A stale stream's start asks for nothing.
@@ -10331,7 +10476,8 @@ pub(crate) mod tests {
                     generation
                 },
                 Effect::LoadChatIssueLinks { chat_id: chat.id },
-                Effect::LoadRemovedCaptures { chat_id: chat.id }
+                Effect::LoadRemovedCaptures { chat_id: chat.id },
+                Effect::LoadWakeOnPr { chat_id: chat.id }
             ]
         );
     }

@@ -27,8 +27,10 @@ are never written. Only runs when you run it.
   * --folder picks rows by path (repeatable); --all picks every row except folders no longer on this Mac.
   * --dry-run prints the rows (path, repository, sessions per source, new or already imported,
     resumable or history-only, pre-selected) and imports nothing.
-  * An imported chat arrives Settled and Supervised, searchable, and resumes in its own agent when its
-    folder is a Git checkout; otherwise it is history only, with the reason.
+  * An imported chat arrives Settled and searchable. When its folder is a Git checkout it resumes in
+    its own agent, in the repository's default permission mode (Supervised when none is set);
+    otherwise it is history only, Supervised, with the reason.
+  * A plan run's own session is skipped: the run already holds that work.
   * Safe to re-run: new turns are appended to a session not continued in apex; the rest is skipped.";
 
 #[derive(Debug, ClapArgs)]

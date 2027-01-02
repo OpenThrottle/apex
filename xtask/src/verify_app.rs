@@ -3015,6 +3015,17 @@ const SCENARIOS: &[Scenario] = &[
                  tab:chats,sleep:2500,chat:{visualchat},sleep:6000,type:See #,sleep:2000,mentionrow:1,sleep:1500,shot:chip,chipopen,sleep:2500,shot:from-chip",
     },
     Scenario {
+        name: "wake-on-pr",
+        about: "the details column's Wake on PR activity switch on a thread with an open pull request (`{prchat}`): on, switched off (`wakeonpr`), on again, then disabled with the daemon stopped",
+        open_task: false,
+        open_plan: false,
+        window: Some("1280x900"),
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:2500,chat:{prchat},sleep:6000,shot:on,wakeonpr,sleep:1500,shot:off,\
+                 wakeonpr,sleep:1500,shot:on-again,daemon:stop,connwait:offline,sleep:1000,shot:offline",
+    },
+    Scenario {
         name: "composer-pull-requests",
         about: "the composer's `#` menu on the fake forge: the open pull requests, one found by number and a merged one by its title, its chip, a pasted pull request URL making the same chip, a Markdown heading opening nothing, and the sent message (run with OT_FAKE_ISSUES_UNREACHABLE=1 for the signed-out row)",
         open_task: false,

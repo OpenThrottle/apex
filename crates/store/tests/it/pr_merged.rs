@@ -169,6 +169,14 @@ async fn the_unmerged_chat_read_honours_the_cut_off_and_skips_merged_rows() -> a
         .await?;
 
     let unmerged = store.unmerged_chat_pull_requests(UnixMillis(0)).await?;
+    let linked_at = unmerged
+        .first()
+        .map_or(UnixMillis(0), |link| link.linked_at);
+    let active_at = store
+        .get_chat(open.id)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("no chat"))?
+        .updated_at;
     assert_eq!(
         unmerged,
         [UnmergedChatPullRequest {
@@ -176,6 +184,10 @@ async fn the_unmerged_chat_read_honours_the_cut_off_and_skips_merged_rows() -> a
             repository_id: app.id,
             url: "https://github.com/acme/app/pull/3".to_owned(),
             number: None,
+            branch: String::new(),
+            linked_at,
+            imported: false,
+            active_at,
         }]
     );
     let future = UnixMillis(UnixMillis::now().0 + 60_000);

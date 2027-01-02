@@ -7,6 +7,7 @@ use std::time::Duration;
 use jsonrpsee::RpcModule;
 use jsonrpsee::core::params::ObjectParams;
 use ot_api::OtApiServer as _;
+use ot_api::domain::{NewProject, RepositoryId, SettingKey, SettingsScope};
 use ot_api::{SessionImportProgress, SessionImportRowKind, SessionImportScan, SessionImportState};
 use ot_service::{Config, Service};
 use serde_json::json;
@@ -296,5 +297,168 @@ async fn dismissing_the_card_is_remembered_across_restarts() -> anyhow::Result<(
         .await?;
     assert!(scan.card_dismissed);
     assert!(scan.has_unimported);
+    Ok(())
+}
+
+/// Import the fixture's repository sessions and the one whose folder is gone, and wait.
+async fn import_all(module: &RpcModule<Service>) -> anyhow::Result<()> {
+    module
+        .call::<_, SessionImportProgress>(
+            "sessionImport.start",
+            params(json!({"request": {"all": true}}))?,
+        )
+        .await?;
+    let done = wait_for(module, |p| p.state != SessionImportState::Running).await?;
+    assert_eq!(done.state, SessionImportState::Done, "{done:?}");
+    Ok(())
+}
+
+/// The modes of the chats that can resume, and of the history-only ones.
+async fn modes(service: &Service) -> anyhow::Result<(Vec<String>, Vec<String>)> {
+    let pool = service.store().pool();
+    let resumable = sqlx::query_scalar(
+        "SELECT access FROM chats WHERE import_history_reason IS NULL ORDER BY title",
+    )
+    .fetch_all(pool)
+    .await?;
+    let history = sqlx::query_scalar(
+        "SELECT access FROM chats WHERE import_history_reason IS NOT NULL ORDER BY title",
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok((resumable, history))
+}
+
+async fn default_access(
+    service: &Service,
+    scope: SettingsScope,
+    access: &str,
+) -> anyhow::Result<()> {
+    service
+        .store()
+        .set_setting(scope, SettingKey::ChatDefaultAccess, &json!(access))
+        .await?;
+    Ok(())
+}
+
+async fn register(service: &Service, fixture: &Fixture) -> anyhow::Result<RepositoryId> {
+    // A first import registers the checkout; its chats are then dropped.
+    let module: RpcModule<Service> = service.clone().into_rpc();
+    import_all(&module).await?;
+    let repository = service
+        .store()
+        .resolve_checkout(&fixture.repo.to_string_lossy())
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("the import registered no checkout"))?
+        .checkout
+        .repository_id;
+    sqlx::query("DELETE FROM chats")
+        .execute(service.store().pool())
+        .await?;
+    Ok(repository)
+}
+
+#[tokio::test]
+async fn an_imported_thread_takes_the_global_default_and_its_turns_stay_supervised()
+-> anyhow::Result<()> {
+    let fixture = fixture(1)?;
+    let (service, module) = open(&fixture, Duration::ZERO).await?;
+    default_access(&service, SettingsScope::Global, "fullAccess").await?;
+    import_all(&module).await?;
+    let (resumable, history) = modes(&service).await?;
+    assert_eq!(resumable, ["fullAccess"]);
+    assert_eq!(history, ["supervised"]);
+    let turns: Vec<String> = sqlx::query_scalar("SELECT DISTINCT access FROM chat_turns")
+        .fetch_all(service.store().pool())
+        .await?;
+    assert_eq!(turns, ["supervised"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_imported_thread_is_supervised_with_no_default() -> anyhow::Result<()> {
+    let fixture = fixture(1)?;
+    let (service, module) = open(&fixture, Duration::ZERO).await?;
+    import_all(&module).await?;
+    let (resumable, history) = modes(&service).await?;
+    assert_eq!(
+        (resumable, history),
+        (vec!["supervised".to_owned()], vec!["supervised".to_owned()])
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_repositorys_or_its_projects_default_wins_over_the_global_one() -> anyhow::Result<()> {
+    for own in [true, false] {
+        let fixture = fixture(1)?;
+        let (service, module) = open(&fixture, Duration::ZERO).await?;
+        let repository = register(&service, &fixture).await?;
+        let scope = if own {
+            SettingsScope::Repository(repository)
+        } else {
+            let project = service
+                .store()
+                .create_project(NewProject {
+                    name: "Team".to_owned(),
+                    ..NewProject::default()
+                })
+                .await?
+                .project
+                .id;
+            service.store().link_repository(project, repository).await?;
+            SettingsScope::Project(project)
+        };
+        default_access(&service, SettingsScope::Global, "fullAccess").await?;
+        default_access(&service, scope, "autoAcceptEdits").await?;
+        import_all(&module).await?;
+        assert_eq!(modes(&service).await?.0, ["autoAcceptEdits"], "own: {own}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn imported_threads_are_raised_once_and_only_those_apex_has_not_run() -> anyhow::Result<()> {
+    let fixture = fixture(4)?;
+    {
+        let (service, module) = open(&fixture, Duration::ZERO).await?;
+        import_all(&module).await?;
+        let pool = service.store().pool();
+        // Question 1 has a turn of apex's own, the user moved Question 2, and Question 3 is an
+        // ordinary thread.
+        sqlx::query(
+            "INSERT INTO chat_turns (id, chat_id, seq, prompt, access, targets, status, created_at)
+             SELECT '00000000-0000-7000-8000-000000000001', id, 2, 'mine', 'supervised', '[]', 'COMPLETED', 9 FROM chats
+             WHERE title = 'Question 1'",
+        )
+        .execute(pool)
+        .await?;
+        sqlx::query("UPDATE chats SET access = 'autoAcceptEdits' WHERE title = 'Question 2'")
+            .execute(pool)
+            .await?;
+        sqlx::query(
+            "UPDATE chats SET imported_driver = NULL, imported_session_id = NULL
+             WHERE title = 'Question 3'",
+        )
+        .execute(pool)
+        .await?;
+        default_access(&service, SettingsScope::Global, "fullAccess").await?;
+        assert_eq!(service.raise_imported_access().await?, Some(1));
+        assert_eq!(
+            modes(&service).await?,
+            (
+                ["fullAccess", "supervised", "autoAcceptEdits", "supervised"]
+                    .map(str::to_owned)
+                    .to_vec(),
+                vec!["supervised".to_owned()]
+            )
+        );
+        sqlx::query("UPDATE chats SET access = 'supervised' WHERE title = 'Question 0'")
+            .execute(pool)
+            .await?;
+    }
+    let (service, _module) = open(&fixture, Duration::ZERO).await?;
+    assert_eq!(service.raise_imported_access().await?, None);
+    assert_eq!(modes(&service).await?.0[0], "supervised");
     Ok(())
 }

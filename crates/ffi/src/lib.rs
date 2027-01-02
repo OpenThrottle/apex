@@ -31,6 +31,7 @@ use ot_app_core::charts::{
     TimeSeriesChart, TooltipSide, XLabel,
 };
 use ot_app_core::context_media::ContextPreviewView;
+use ot_app_core::conversation::WakeOnPrView;
 use ot_app_core::dev_servers::DevServerRowView;
 use ot_app_core::devices_pane::{
     DeviceAgentView, DeviceButtonView, DeviceChoiceView, DeviceConfirmView, DeviceControlGroupView,
@@ -2739,6 +2740,9 @@ pub enum Intent {
         turn_id: String,
         request_id: String,
         answer: SecretAnswer,
+    },
+    SetWakeOnPr {
+        on: bool,
     },
     RemoveSecret {
         secret_id: String,
@@ -7255,6 +7259,7 @@ pub struct ThreadPropertiesView {
     pub warning: Option<String>,
     pub branch: Option<BranchRowView>,
     pub work: Vec<PropertyRowView>,
+    pub wake_on_pr: Option<WakeOnPrView>,
     pub files: Vec<ChangedFileRowView>,
     pub review: Option<ToolbarActionView>,
     pub allowed: Vec<AllowedRuleView>,
@@ -7304,6 +7309,15 @@ pub struct DevServerRowView {
     pub stop: ToolbarActionView,
     pub forward: Option<ToolbarActionView>,
     pub forwarded: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct WakeOnPrView {
+    pub label: String,
+    pub description: String,
+    pub on: bool,
+    pub can_toggle: bool,
+    pub disabled_reason: Option<String>,
 }
 
 #[uniffi::remote(Record)]

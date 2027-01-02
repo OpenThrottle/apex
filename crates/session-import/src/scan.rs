@@ -117,7 +117,8 @@ pub struct Scan {
     /// Sessions that name no folder.
     pub no_folder: usize,
     /// Which row each session belongs to: (the row's path, source id, native session id). What an
-    /// import of chosen rows reads.
+    /// import of chosen rows reads. A plan run's own session is here, so the import reports it
+    /// as skipped, but no row counts it.
     pub members: Vec<(PathBuf, String, String)>,
 }
 
@@ -178,7 +179,7 @@ pub async fn scan<P: FolderProbe>(
     let mut members = Vec::new();
     for (source, meta) in sessions {
         let Some(folder) = &meta.folder else {
-            no_folder += 1;
+            no_folder += usize::from(!meta.plan_run);
             continue;
         };
         if !probed.contains_key(folder) {
@@ -240,6 +241,9 @@ pub async fn scan<P: FolderProbe>(
             }
         };
         members.push((path.clone(), source.clone(), meta.native_id.clone()));
+        if meta.plan_run {
+            continue;
+        }
         let acc = rows.entry(key).or_insert_with(|| Acc {
             row: PickerRow {
                 kind,
@@ -332,6 +336,7 @@ mod tests {
             folder: Some(folder.into()),
             last_active: Some(NOW - age_days * DAY),
             title: None,
+            plan_run: false,
             path: format!("/x/{id}.jsonl").into(),
         }
     }
@@ -519,5 +524,33 @@ mod tests {
         assert_eq!(s.rows[0].path, PathBuf::from("/r/b"));
         assert_eq!(s.rows[1].path, PathBuf::from("/r/a"));
         assert_eq!((s.rows[0].sessions, s.rows[0].new), (2, 1));
+    }
+
+    #[tokio::test]
+    async fn a_plan_runs_session_is_a_member_but_counts_in_no_row() {
+        let f = fake(&[
+            ("/r/apex", git("/r/apex", None)),
+            ("/w/run", git("/w/run", None)),
+        ]);
+        let run_of = |id: &str, folder: &str| SessionMeta {
+            plan_run: true,
+            ..meta(id, folder, 1)
+        };
+        let s = run(
+            &f,
+            &[],
+            vec![
+                ("claude", meta("a", "/r/apex", 1)),
+                ("claude", run_of("b", "/r/apex")),
+                ("claude", run_of("c", "/r/apex")),
+                ("claude", run_of("d", "/w/run")),
+            ],
+        )
+        .await;
+        assert_eq!(s.rows.len(), 1, "a folder with only plan runs is no row");
+        let row = &s.rows[0];
+        assert_eq!((row.sessions, row.new, row.recent), (1, 1, 1));
+        assert!(!row.preselected);
+        assert_eq!(s.members.len(), 4);
     }
 }

@@ -587,6 +587,8 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
   kept in the sandbox): the buttons and menus used as a hand does (`prfilter:<menu>`, or `more`, opens
   one, `prfilterkey:<down|up|press|escape>` works its focused item), a filter inside More filters
   opened, changed and cleared by keyboard, then in a 520 px and a phone-sized window.
+- `wake-on-pr`: a thread with an open pull request (`{prchat}`) and its details column's Wake on PR
+  activity switch: on, switched off (`wakeonpr`), on again, then disabled with the daemon stopped.
 - `composer-pull-requests`: the composer's `#` menu on the fake forge: a pull request found by
   number and by title, its chip, a pasted URL (`pastepull:<n>`) making the same chip, the sent
   message and a heading. Run it with `OT_FAKE_ISSUES_UNREACHABLE=1` for the signed-out row.

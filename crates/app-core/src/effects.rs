@@ -4410,6 +4410,32 @@ pub(crate) async fn perform<C: AppClient>(
             }
         })
         .await,
+        Effect::LoadWakeOnPr { chat_id } => Box::pin(async {
+            // A failed read leaves the switch as it was: the next stream reads it again.
+            match client.chat_wake_on_pr(chat_id).await {
+                Ok(on) => out.send(Event::Conversation(conversation::Event::WakeOnPrLoaded {
+                    chat_id,
+                    on,
+                })),
+                Err(failure) => out.failed(&failure),
+            }
+        })
+        .await,
+        Effect::SetWakeOnPr { chat_id, on } => Box::pin(async {
+            let event = match client.chat_set_wake_on_pr(chat_id, on).await {
+                Ok(_) => conversation::Event::WakeOnPrSaved { chat_id },
+                Err(failure) => {
+                    out.failed(&failure);
+                    conversation::Event::WakeOnPrSaveFailed {
+                        chat_id,
+                        on,
+                        message: failure.display(),
+                    }
+                }
+            };
+            out.send(Event::Conversation(event));
+        })
+        .await,
         Effect::RevokeChatRule { chat_id, rule_id } => Box::pin(async {
             // On success the thread's session arrives again without the rule.
             if let Err(failure) = client.chat_rules_revoke(chat_id, rule_id).await {
