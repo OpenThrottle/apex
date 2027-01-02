@@ -11,7 +11,7 @@ use ot_app_core::{PopoverItem, PopoverList, PopoverRowView, UnderlineTabView, st
 use crate::commander::{Highlighted, platform_keys};
 use crate::common::{Icon, tone};
 use crate::composer::ICON_TRASH;
-use crate::picker::PickerShell;
+use crate::picker::{PickerPlace, PickerShell};
 
 /// Scrolls the highlighted row into view once the new highlight is painted.
 pub(crate) const SCROLL_HIGHLIGHTED: &str = r"
@@ -21,8 +21,8 @@ requestAnimationFrame(() => requestAnimationFrame(() => {
 }));
 ";
 
-/// A searchable, grouped, single-choice popover. Draw it where its anchor is (the popover is
-/// positioned against the nearest positioned ancestor, below it).
+/// A searchable, grouped, single-choice popover. Draw it beside its button (`popover_place.rs`),
+/// which it opens from, below it.
 #[component]
 pub(crate) fn SearchPopover(
     /// The dialog's accessible name.
@@ -41,6 +41,9 @@ pub(crate) fn SearchPopover(
     /// Given, the rows are projects that ⇧⌘P pins (`shortcuts.rs`): a row's id is this prefix and the
     /// project's id. A row without the prefix, or with nothing after it, is not a project.
     pin_prefix: Option<&'static str>,
+    /// Open it above its anchor.
+    #[props(default)]
+    above: bool,
 ) -> Element {
     let mut list = use_signal(PopoverList::new);
     // Pinning a project moves its row while the popover is open; the highlight goes with it.
@@ -80,7 +83,7 @@ pub(crate) fn SearchPopover(
             on_type: move |()| {},
             on_query: move |query: String| list.write().set_query(query),
             enter_toggles: true,
-            place: true,
+            place: if above { PickerPlace::Above } else { PickerPlace::BelowEnd },
             div { class: "popover-groups", role: "listbox", aria_label: "{view.query}",
                 for (at , group) in view.groups.iter().enumerate() {
                     div {
@@ -135,6 +138,9 @@ pub(crate) fn PopoverRow(
     row: PopoverRowView,
     on_select: EventHandler<String>,
     pin_prefix: Option<&'static str>,
+    /// Open it above its anchor.
+    #[props(default)]
+    above: bool,
 ) -> Element {
     let project = pin_prefix
         .and_then(|prefix| row.id.strip_prefix(prefix))

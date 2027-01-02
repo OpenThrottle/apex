@@ -299,9 +299,10 @@ pub use prompt::{
     prompt_length_label, prompt_length_refusal,
 };
 pub use pull_request::{
-    PULL_REQUEST_LIST_LIMIT, PullRequestCheck, PullRequestCheckState, PullRequestChecksState,
-    PullRequestComment, PullRequestCommit, PullRequestDetail, PullRequestFile,
-    PullRequestMergeability, PullRequestQuery, PullRequestRef, PullRequestReviewState,
+    MissingPullRequestPart, PULL_REQUEST_FILES_READ_MAX, PULL_REQUEST_LIST_LIMIT, PullRequestCheck,
+    PullRequestCheckState, PullRequestChecksState, PullRequestComment, PullRequestCommit,
+    PullRequestDetail, PullRequestFile, PullRequestFilesPage, PullRequestMergeability,
+    PullRequestPart, PullRequestQuery, PullRequestRef, PullRequestReviewState,
     PullRequestReviewThread, PullRequestReviewer, PullRequestVerdict, RepositoryPullRequest,
     RepositoryPullRequestState, newest_first, pull_request_rank, pull_request_url_number,
 };

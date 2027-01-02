@@ -27,6 +27,7 @@ mod command_runs;
 mod device_sources;
 mod feed;
 mod ids;
+mod issue_people;
 mod items;
 mod ledger;
 mod loop_commands;

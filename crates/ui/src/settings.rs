@@ -521,7 +521,21 @@ fn KeepAwakeSection(view: KeepAwakeView) -> Element {
 #[component]
 fn StorageSection(view: ot_app_core::StorageView) -> Element {
     rsx! {
-        SettingsSection { title: "Storage".to_owned(),
+        SettingsSection {
+            title: "Storage".to_owned(),
+            action: rsx! {
+                div {
+                    class: "ws-inline",
+                    "data-action": "refresh-storage",
+                    aria_busy: if view.loading { "true" } else { "false" },
+                    RowButton {
+                        label: view.refresh_label.clone(),
+                        enabled: view.can_refresh,
+                        reason: view.refresh_disabled_reason.clone(),
+                        onclick: move |()| send(Intent::RefreshStorage),
+                    }
+                }
+            },
             for row in view.rows.iter() {
                 ValueRow {
                     key: "{row.label}",
@@ -532,7 +546,20 @@ fn StorageSection(view: ot_app_core::StorageView) -> Element {
                 }
             }
             if view.loading && view.rows.is_empty() {
-                p { class: "para muted", "Measuring…" }
+                div { class: "ws-note", role: "status", "Measuring…" }
+            }
+            if let Some(notice) = &view.sizes_notice {
+                PlainRow {
+                    id: "storage-failed",
+                    label: "Could not measure the sizes",
+                    description: "",
+                    error: notice.clone(),
+                    RowButton {
+                        label: "Try again",
+                        enabled: view.can_refresh,
+                        onclick: move |()| send(Intent::RefreshStorage),
+                    }
+                }
             }
         }
         if !view.retention.is_empty() {
@@ -580,8 +607,8 @@ fn StorageSection(view: ot_app_core::StorageView) -> Element {
                     span { class: "muted", "{last}" }
                 }
             }
-            if view.reclaiming {
-                p { class: "para muted", "Compacting the database. This can take a minute on a large one." }
+            if let Some(note) = &view.reclaim_note {
+                p { class: "para muted", "{note}" }
             }
             if let Some(notice) = &view.notice {
                 if view.can_reclaim {

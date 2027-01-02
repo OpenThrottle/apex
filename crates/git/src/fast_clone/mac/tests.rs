@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::os::unix::fs::{PermissionsExt, symlink};
 
-use super::super::{WORKTREE_CACHE_UNUSED, unused_worktree_caches, worktree_caches_size};
+use super::super::{WORKTREE_CACHE_UNUSED, unused_worktree_caches};
 use super::*;
 use crate::testing::{repo, sh, write};
 use crate::{NewWorktree, Sparse, add_worktree};
@@ -375,8 +375,6 @@ fn caches_of_deleted_or_idle_repositories_are_unused() {
     );
     let later = now + WORKTREE_CACHE_UNUSED + hour;
     assert_eq!(unused(&[kept, gone, cut], later).len(), 3);
-    assert_eq!(worktree_caches_size(root.path()), 12);
-    assert_eq!(worktree_caches_size(&root.path().join("none")), 0);
 }
 
 /// Times a new worktree with and without the clone: `OT_BENCH_REPO=<checkout> cargo nextest run

@@ -1951,6 +1951,20 @@ fn IssuePicker(picker: IssueChoicePickerView, inline: bool, end: bool) -> Elemen
                     div { class: "caption", "{message}" }
                 }
             }
+            if let Some(error) = &picker.error {
+                div { class: "picker-error", role: "alert",
+                    div { class: "caption warn", "{error}" }
+                    button {
+                        r#type: "button",
+                        class: "btn",
+                        "data-slot": "button",
+                        "data-action": "issue-picker-retry",
+                        disabled: !picker.can_refresh,
+                        onclick: |_| input(IssuesInput::RefreshPicker),
+                        "{picker.retry_label}"
+                    }
+                }
+            }
             if let Some(reason) = &picker.apply_disabled_reason {
                 div { class: "caption warn", "{reason}" }
             }
@@ -1961,6 +1975,16 @@ fn IssuePicker(picker: IssueChoicePickerView, inline: bool, end: bool) -> Elemen
                         class: "link",
                         onclick: |_| input(IssuesInput::ClearPicker),
                         "{picker.clear_label}"
+                    }
+                }
+                if let Some(label) = picker.refresh_label.as_ref().filter(|_| picker.error.is_none()) {
+                    button {
+                        r#type: "button",
+                        class: "link",
+                        "data-action": "issue-picker-refresh",
+                        disabled: !picker.can_refresh,
+                        onclick: |_| input(IssuesInput::RefreshPicker),
+                        "{label}"
                     }
                 }
                 span { class: "spacer" }

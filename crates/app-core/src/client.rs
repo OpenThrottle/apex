@@ -4,8 +4,9 @@
 use ot_client::domain::{ChatGoal, GoalAction};
 use ot_client::domain::{
     DraftReviewComment, DraftReviewCommentId, NewDraftReviewComment, PullRequestCapabilities,
-    PullRequestDetail, PullRequestFilter, PullRequestSearch, PullRequestSort, PullRequestSortOrder,
-    PullRequestViewId, PullRequestWrite, ReviewVerdict, SavedPullRequestView, ViewedFile,
+    PullRequestDetail, PullRequestFilesPage, PullRequestFilter, PullRequestSearch, PullRequestSort,
+    PullRequestSortOrder, PullRequestViewId, PullRequestWrite, ReviewVerdict, SavedPullRequestView,
+    ViewedFile,
 };
 use ot_client::{
     ComposerDraft, ComposerDraftItem, ComposerDraftTarget, ComposerStash, ComposerStashContent,
@@ -1431,12 +1432,27 @@ pub trait AppClient: Send + Sync + 'static {
         cursor: Option<String>,
         refresh: bool,
     ) -> impl Future<Output = Fallible<PullRequestSearch>> + Send;
-    /// One pull request in full (`pullRequests.get`).
+    /// One pull request without its files (`pullRequests.get`); an older otd gives them too.
     fn pull_request_detail(
         &self,
         repository_id: RepositoryId,
         number: u64,
     ) -> impl Future<Output = Fallible<PullRequestDetail>> + Send;
+    /// One page of a pull request's files (`pullRequests.files`), the first without a `cursor`.
+    fn pull_request_files(
+        &self,
+        repository_id: RepositoryId,
+        number: u64,
+        cursor: Option<String>,
+    ) -> impl Future<Output = Fallible<PullRequestFilesPage>> + Send;
+    /// The same through the linked machine `machine`.
+    fn linked_pull_request_files(
+        &self,
+        machine: String,
+        repository_id: RepositoryId,
+        number: u64,
+        cursor: Option<String>,
+    ) -> impl Future<Output = Fallible<PullRequestFilesPage>> + Send;
     /// What the repository's forge can write to a pull request (`pullRequests.capabilities`).
     fn pull_request_capabilities(
         &self,
@@ -1812,7 +1828,9 @@ pub trait AppClient: Send + Sync + 'static {
         after: Option<Cursor>,
         limit: Option<u32>,
     ) -> impl Future<Output = Fallible<Page<WorktreeCleanupEvent>>> + Send;
-    /// What the data takes on disk (`storage.usage`).
+    /// The sizes that are known at once, and where a Reclaim is (`storage.summary`).
+    fn storage_summary(&self) -> impl Future<Output = Fallible<ot_client::StorageSummary>> + Send;
+    /// What the data takes on disk, the folders included (`storage.usage`).
     fn storage_usage(&self) -> impl Future<Output = Fallible<ot_client::StorageUsage>> + Send;
     /// The updater status (`updates.status`).
     /// "Update everything" on the linked machine `machine`: its agent CLIs, then its otd, with
@@ -3440,6 +3458,17 @@ pub(crate) fn failure_of(err: &ot_client::ClientError) -> ClientFailure {
         ClientError::RequestTimeout => ClientFailure::new(FailureKind::TimedOut, TIMED_OUT),
         other => ClientFailure::unreachable(other.to_string()),
     }
+}
+
+/// The linked machine `name`, connected.
+async fn linked_machine(
+    client: &ot_client::Client,
+    name: &str,
+) -> Fallible<(String, ot_client::Client)> {
+    crate::pull_request_route::connect(client, Some(name))
+        .await
+        .pop()
+        .ok_or_else(|| ClientFailure::unreachable(format!("{name} did not answer")))
 }
 
 /// The normalized remote of a repository on this machine, which names it on another one.
@@ -5108,9 +5137,30 @@ impl AppClient for ot_client::Client {
         repository_id: RepositoryId,
         number: u64,
     ) -> Fallible<PullRequestDetail> {
-        OtApiClient::pull_requests_get(self, repository_id, number)
+        OtApiClient::pull_requests_get(self, repository_id, number, Some(false))
             .await
             .map_err(failure)
+    }
+
+    async fn pull_request_files(
+        &self,
+        repository_id: RepositoryId,
+        number: u64,
+        cursor: Option<String>,
+    ) -> Fallible<PullRequestFilesPage> {
+        match OtApiClient::pull_requests_files(self, repository_id, number, cursor)
+            .await
+            .map_err(failure)
+        {
+            // An older otd gives the files with the rest, all at once.
+            Err(old) if old.kind == FailureKind::MethodNotFound => {
+                let whole = OtApiClient::pull_requests_get(self, repository_id, number, None)
+                    .await
+                    .map_err(failure)?;
+                crate::pull_request_route::files_of(whole)
+            }
+            read => read,
+        }
     }
 
     async fn pull_request_capabilities(
@@ -5162,6 +5212,18 @@ impl AppClient for ot_client::Client {
         crate::pull_request_route::read_through(&remote, number, &linked).await
     }
 
+    async fn linked_pull_request_files(
+        &self,
+        machine: String,
+        repository_id: RepositoryId,
+        number: u64,
+        cursor: Option<String>,
+    ) -> Fallible<PullRequestFilesPage> {
+        let remote = remote_of(self, repository_id).await?;
+        let linked = linked_machine(self, &machine).await?;
+        crate::pull_request_route::files_through(&remote, number, cursor, &linked).await
+    }
+
     async fn linked_pull_request_write(
         &self,
         machine: String,
@@ -5170,12 +5232,7 @@ impl AppClient for ot_client::Client {
         write: PullRequestWrite,
     ) -> Fallible<()> {
         let remote = remote_of(self, repository_id).await?;
-        let mut linked = crate::pull_request_route::connect(self, Some(&machine)).await;
-        let Some(linked) = linked.pop() else {
-            return Err(ClientFailure::unreachable(format!(
-                "{machine} did not answer"
-            )));
-        };
+        let linked = linked_machine(self, &machine).await?;
         crate::pull_request_route::write_through(&remote, number, write, &linked).await
     }
 
@@ -5708,6 +5765,10 @@ impl AppClient for ot_client::Client {
         OtApiClient::worktrees_cleanup_log(self, scope, after, limit)
             .await
             .map_err(failure)
+    }
+
+    async fn storage_summary(&self) -> Fallible<ot_client::StorageSummary> {
+        OtApiClient::storage_summary(self).await.map_err(failure)
     }
 
     async fn storage_usage(&self) -> Fallible<ot_client::StorageUsage> {

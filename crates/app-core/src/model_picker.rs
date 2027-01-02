@@ -7,6 +7,7 @@ use ot_client::domain::{AgentStatus, DriverCapabilities};
 
 use crate::agents;
 use crate::chat_prefs::{ModelChoice, RecentModel};
+use crate::settings::SettingsPage;
 
 /// What the picker remembers while it is open.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -83,18 +84,43 @@ pub struct ModelPickerView {
     pub query: String,
     /// Every agent: those set up first, in the daemon's order, then the others.
     pub agents: Vec<ModelPickerAgentView>,
-    /// The heading over the agents not set up ("5 more, not set up"); none when all are.
+    /// The heading over the agents not set up ("Not set up"); none when all are.
     pub not_set_up_label: Option<String>,
     pub groups: Vec<ModelGroupView>,
     /// Under the list: "9 models", "3 matches".
     pub count_label: String,
-    /// What the empty list says: "No model matches “gpx”".
+    /// What the empty list says: "No models match “gpx”".
     pub empty_label: Option<String>,
-    /// Hidden (`None`) when the model takes no effort.
+    /// `None` when the model takes no effort: it is fixed.
     pub effort: Option<EffortSliderView>,
     /// The choice on screen is what new threads start on.
     pub use_for_new_threads: bool,
     pub can_use_for_new_threads: bool,
+}
+
+impl ModelPickerAgentView {
+    /// The page of Settings that sets it up: the local endpoint is with the models, a CLI with the
+    /// agents.
+    #[must_use]
+    pub fn setup_page(&self) -> SettingsPage {
+        if self.id == "local" {
+            SettingsPage::Models
+        } else {
+            SettingsPage::AgentClis
+        }
+    }
+}
+
+impl ModelPickerView {
+    /// The agent being looked at, when it is not set up: why not is shown in place of its models. Not
+    /// while searching, whose matches are every agent's.
+    #[must_use]
+    pub fn needs_setup(&self) -> Option<&ModelPickerAgentView> {
+        if !self.query.trim().is_empty() {
+            return None;
+        }
+        self.agents.iter().find(|a| a.browsing && !a.set_up)
+    }
 }
 
 /// What the picker is built from.
@@ -163,7 +189,7 @@ pub(crate) fn view(inputs: &Inputs<'_>) -> ModelPickerView {
             }
         })
         .collect();
-    let not_set_up = agents.iter().filter(|a| !a.set_up).count();
+    let not_set_up = agents.iter().any(|a| !a.set_up);
     let row = |caps: &DriverCapabilities, model: &ot_client::domain::ModelOption| {
         let own = current == Some(caps.id.as_str());
         let disabled_reason = if own {
@@ -256,7 +282,7 @@ pub(crate) fn view(inputs: &Inputs<'_>) -> ModelPickerView {
         if query.is_empty() {
             "This agent lists no models".to_owned()
         } else {
-            format!("No model matches “{}”", inputs.state.query.trim())
+            format!("No models match “{}”", inputs.state.query.trim())
         }
     });
     let effort = inputs.caps.filter(|c| !c.efforts.is_empty()).map(|caps| {
@@ -291,7 +317,7 @@ pub(crate) fn view(inputs: &Inputs<'_>) -> ModelPickerView {
         open: inputs.state.open,
         query: inputs.state.query.clone(),
         agents,
-        not_set_up_label: (not_set_up > 0).then(|| format!("{not_set_up} more, not set up")),
+        not_set_up_label: not_set_up.then(|| "Not set up".to_owned()),
         groups,
         count_label,
         empty_label,

@@ -242,7 +242,8 @@ use ot_app_core::{
 };
 use ot_app_core::{
     AllowedRuleView, BranchRowView, ChangedFileRowView, SecretFileRowView, ThreadPropertiesView,
-    ThreadStatusView, ToolbarStatView, ToolbarStatusView,
+    ThreadStatusView, ToolbarLinkView, ToolbarStatView, ToolbarStatusDetailsView,
+    ToolbarStatusView,
 };
 use ot_app_core::{
     AppearancePageView, AppearancePrefs, AppearancePreviewView, AppearanceScheme, AppearanceView,
@@ -270,8 +271,8 @@ use ot_app_core::{
     BesidePaneView, OpenTabKind, OpenTabState, OpenTabView, OpenTabsView, SplitView,
 };
 use ot_app_core::{
-    BlockNoticeView, DriverStatView, FactView, LineSegmentView, OutputBlockView, OutputLineView,
-    RaceCandidateView, RaceView, RacesView, RailGroupView, RailRowView, RailView,
+    BlockNoticeView, CopyFactView, DriverStatView, FactView, LineSegmentView, OutputBlockView,
+    OutputLineView, RaceCandidateView, RaceView, RacesView, RailGroupView, RailRowView, RailView,
 };
 use ot_app_core::{
     ChangeGroupView, ChangedFileView, ChangesBaseChoice, ChangesBaseOptionView, ChangesInput,
@@ -307,6 +308,7 @@ use ot_app_core::{
     ProjectContextView,
 };
 use ot_app_core::{ContinueOnInput, ContinueOnView, ContinueTargetView, ContinuedBarView};
+use ot_app_core::{CutPartView, CutTextView, PickerRowView, PickerView, RepositoryRuleView};
 use ot_app_core::{
     DictationEngine as CoreDictationEngine, DictationSink as CoreDictationSink,
     ModelAvailability as CoreModelAvailability, ModelSink as CoreModelSink,
@@ -356,14 +358,14 @@ use ot_app_core::{
     OutdatedDraftView, PullRequestActionView, PullRequestCheckView, PullRequestChecksView,
     PullRequestCiJobView, PullRequestCiLogView, PullRequestCiStageView, PullRequestCiView,
     PullRequestCommentView, PullRequestCommitView, PullRequestConversationView,
-    PullRequestDetailView, PullRequestFactView, PullRequestFilesView, PullRequestGuideStepView,
-    PullRequestGuideView, PullRequestInput, PullRequestMergeChoiceView, PullRequestMergeView,
-    PullRequestNewCommentView, PullRequestOverviewView, PullRequestReplyView,
+    PullRequestDetailView, PullRequestDiffMissingView, PullRequestFactView,
+    PullRequestFileNoteView, PullRequestFilesView, PullRequestGuideStepView, PullRequestGuideView,
+    PullRequestInput, PullRequestMergeChoiceView, PullRequestMergeView, PullRequestMoreFilesView,
+    PullRequestNewCommentView, PullRequestOverviewView, PullRequestPhase, PullRequestReplyView,
     PullRequestReviewBarView, PullRequestReviewChoiceView, PullRequestReviewKind,
     PullRequestReviewerView, PullRequestStackLayerView, PullRequestStackView, PullRequestTab,
     PullRequestThreadItemView,
 };
-use ot_app_core::{PickerRowView, PickerView, RepositoryRuleView};
 use ot_app_core::{PlanContextInput, PlanContextRowView, PlanContextView};
 use ot_app_core::{
     PopoverGroupView, PopoverItem, PopoverList, PopoverListView, PopoverRowView, step_tab,
@@ -4805,6 +4807,7 @@ pub struct NeedsYouOptionView {
 pub struct NeedsYouPermissionView {
     pub request_id: String,
     pub title: String,
+    pub tool_name: String,
     pub command: String,
     pub why: String,
     pub push_hooks: String,
@@ -4971,6 +4974,8 @@ pub struct ActivityStepView {
     pub id: String,
     pub kind: ActivityKind,
     pub kind_label: String,
+    pub tool_name: Option<String>,
+    pub tool_server: Option<String>,
     pub target: String,
     pub result_note: Option<String>,
     pub duration_ms: Option<i64>,
@@ -5032,6 +5037,7 @@ pub enum TurnItemView {
     },
     PermissionDenied {
         tool: String,
+        tool_label: String,
         message: String,
     },
     Warning {
@@ -5077,6 +5083,7 @@ pub enum TurnItemView {
     PermissionResolved {
         id: String,
         tool: String,
+        tool_label: String,
         summary: String,
         outcome: PermissionOutcome,
         message: Option<String>,
@@ -5128,6 +5135,7 @@ pub enum TurnItemView {
         child_turn_id: String,
         request_id: String,
         label: String,
+        tool_name: String,
         summary: String,
         is_question: bool,
         outcome: Option<String>,
@@ -5180,6 +5188,7 @@ pub struct CardDiffLine {
 pub struct PermissionCardView {
     pub title: String,
     pub kind: String,
+    pub tool_name: String,
     pub target: String,
     pub body: String,
     pub diff: Vec<CardDiffLine>,
@@ -5676,6 +5685,22 @@ pub struct TargetChoiceView {
     pub position: Option<u32>,
     pub can_toggle: bool,
     pub disabled_reason: Option<String>,
+    pub name: CutTextView,
+    pub line: Option<CutTextView>,
+    pub missing: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct CutTextView {
+    pub text: String,
+    pub parts: Vec<CutPartView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct CutPartView {
+    pub text: String,
+    pub matched: bool,
+    pub shrinks: bool,
 }
 
 #[uniffi::remote(Record)]
@@ -5892,6 +5917,10 @@ pub struct ComposerView {
     pub browser: BrowserToggleView,
     pub devices: DevicesToggleView,
     pub browser_profile: BrowserProfilePickerView,
+    pub picked_targets: Vec<TargetChoiceView>,
+    pub target_count_label: String,
+    pub target_note: Option<String>,
+    pub target_empty: Option<String>,
     pub target_groups: Vec<TargetGroupView>,
     pub target_filter: String,
     pub target_summary: String,
@@ -7309,6 +7338,21 @@ pub struct ToolbarStatView {
 pub struct ToolbarStatusView {
     pub label: String,
     pub tone: Tone,
+    pub details: Option<ToolbarStatusDetailsView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct ToolbarStatusDetailsView {
+    pub title: String,
+    pub facts: Vec<FactView>,
+    pub link: Option<ToolbarLinkView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct ToolbarLinkView {
+    pub label: String,
+    pub name: String,
+    pub url: String,
 }
 
 #[uniffi::remote(Record)]
@@ -10343,6 +10387,14 @@ pub struct FactView {
     pub tone: Tone,
     pub mono: bool,
     pub url: Option<String>,
+    pub copy: Option<CopyFactView>,
+}
+
+#[uniffi::remote(Record)]
+pub struct CopyFactView {
+    pub head: String,
+    pub tail: String,
+    pub intent: Intent,
 }
 
 #[uniffi::remote(Record)]
@@ -10730,6 +10782,7 @@ pub enum PullRequestTab {
 #[uniffi::remote(Enum)]
 pub enum PullRequestInput {
     Refresh,
+    LoadMoreFiles,
     SelectTab { tab: PullRequestTab },
     Review { input: ChangesInput },
     CommentText { text: String },
@@ -10872,6 +10925,7 @@ pub struct PullRequestMergeChoiceView {
 #[uniffi::remote(Record)]
 pub struct PullRequestMergeView {
     pub choices: Vec<PullRequestMergeChoiceView>,
+    pub caution: Option<String>,
     pub methods_note: Option<String>,
     pub show_message: bool,
     pub title: String,
@@ -10891,6 +10945,7 @@ pub struct PullRequestOverviewView {
     pub description: Option<Document>,
     pub facts: Vec<PullRequestFactView>,
     pub reviewers: Vec<PullRequestReviewerView>,
+    pub reviewers_note: Option<String>,
     pub labels: Vec<String>,
     pub merge: Option<PullRequestMergeView>,
     pub stack: Option<PullRequestStackView>,
@@ -10926,6 +10981,7 @@ pub struct PullRequestStackView {
 #[uniffi::remote(Record)]
 pub struct PullRequestConversationView {
     pub comments: Vec<PullRequestCommentView>,
+    pub comments_note: Option<String>,
     pub threads: Vec<PullRequestThreadItemView>,
     pub threads_note: Option<String>,
     pub new_comment: PullRequestNewCommentView,
@@ -10986,15 +11042,53 @@ pub struct PullRequestChecksView {
 }
 
 #[uniffi::remote(Record)]
+pub struct PullRequestDiffMissingView {
+    pub reason: String,
+    pub retrying: bool,
+    pub can_retry: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct PullRequestMoreFilesView {
+    pub count_label: String,
+    pub button_label: Option<String>,
+    pub loading: bool,
+    pub can_load: bool,
+    pub error: Option<String>,
+    pub note: Option<String>,
+    pub open: Option<Intent>,
+}
+
+#[uniffi::remote(Record)]
+pub struct PullRequestFileNoteView {
+    pub text: String,
+    pub open: Option<Intent>,
+}
+
+#[uniffi::remote(Record)]
 pub struct PullRequestFilesView {
+    pub loading: bool,
+    pub diff_missing: Option<PullRequestDiffMissingView>,
     pub review: Option<ChangesReviewView>,
     pub message: Option<String>,
+    pub more: Option<PullRequestMoreFilesView>,
+    pub notice: Option<String>,
+    pub file_note: Option<PullRequestFileNoteView>,
+    pub waiting: Option<String>,
     pub bar: Option<PullRequestReviewBarView>,
     pub guide: PullRequestGuideView,
 }
 
+#[uniffi::remote(Enum)]
+pub enum PullRequestPhase {
+    Loading,
+    Loaded,
+    Failed,
+}
+
 #[uniffi::remote(Record)]
 pub struct PullRequestDetailView {
+    pub phase: PullRequestPhase,
     pub automation_runs: Option<AutomationRunsAboutView>,
     pub loading: bool,
     pub error: Option<String>,
@@ -11016,6 +11110,7 @@ pub struct PullRequestDetailView {
     pub conversation: PullRequestConversationView,
     pub checks: PullRequestChecksView,
     pub commits: Vec<PullRequestCommitView>,
+    pub commits_note: Option<String>,
     pub files: PullRequestFilesView,
     pub busy: bool,
     pub offline: bool,
@@ -11852,8 +11947,13 @@ pub struct UpdatesView {
 pub struct StorageView {
     pub rows: Vec<StorageRowView>,
     pub loading: bool,
+    pub refresh_label: String,
+    pub can_refresh: bool,
+    pub refresh_disabled_reason: Option<String>,
+    pub sizes_notice: Option<String>,
     pub reclaim_label: String,
     pub reclaiming: bool,
+    pub reclaim_note: Option<String>,
     pub notice: Option<String>,
     pub can_reclaim: bool,
     pub last_result: Option<String>,
@@ -12330,6 +12430,7 @@ pub enum IssuesInput {
     },
     TogglePickerHighlighted,
     ClearPicker,
+    RefreshPicker,
     ClosePicker,
     AssignYourself,
     SetDuplicateDraft {
@@ -12650,6 +12751,10 @@ pub struct IssueChoicePickerView {
     pub search_placeholder: String,
     pub picker: PickerView,
     pub loading: bool,
+    pub error: Option<String>,
+    pub retry_label: String,
+    pub refresh_label: Option<String>,
+    pub can_refresh: bool,
     pub can_clear: bool,
     pub clear_label: String,
     pub assign_yourself: Option<AssignYourselfView>,

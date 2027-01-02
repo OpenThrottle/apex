@@ -302,6 +302,43 @@ pub struct PullRequestFile {
     /// Its unified diff, when the forge gives one.
     #[serde(default)]
     pub patch: Option<String>,
+    /// Why there are no changed lines to show although the file changed (binary, too large), for a
+    /// person. `None` when the patch has them, and for a file with none (moved as it was).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patch_omitted: Option<String>,
+    /// The file's changes on the forge, given with [`Self::patch_omitted`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+/// How many files of a pull request are read for whoever needs them all (a review guide, the
+/// viewed marks, `pullRequests.get` with its files). What is past it is said to be left out.
+pub const PULL_REQUEST_FILES_READ_MAX: usize = 1000;
+
+/// One page of the files a pull request changes, with their patches.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PullRequestFilesPage {
+    pub files: Vec<PullRequestFile>,
+    /// The `cursor` that asks for the next page; none when this is the last.
+    #[serde(default)]
+    pub next: Option<String>,
+    /// How many files the pull request changes, when the forge says.
+    #[serde(default)]
+    pub total: Option<u32>,
+    /// The head commit these files are of.
+    #[serde(default)]
+    pub head_sha: Option<String>,
+    /// The pull request moved since the page the cursor came from: this is the first page of what
+    /// it is now, and every page before it is out of date.
+    #[serde(default)]
+    pub restarted: bool,
+    /// Why the patches could not be read, although the files could.
+    #[serde(default)]
+    pub diff_missing: Option<String>,
+    /// Why there is no next page although the forge has more files.
+    #[serde(default)]
+    pub incomplete: Option<String>,
 }
 
 /// A branch of a pull request and the commit it is at.
@@ -313,8 +350,77 @@ pub struct PullRequestRef {
     pub sha: Option<String>,
 }
 
+/// A part of a pull request that is read apart from the pull request itself, and so can fail
+/// alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PullRequestPart {
+    /// The files' patches.
+    Diff,
+    /// Which files it changes.
+    Files,
+    ReviewThreads,
+    /// The conversation's comments.
+    Comments,
+    /// What the reviewers said: one listed as asked may have answered.
+    Approvals,
+    Checks,
+    Commits,
+    /// Which merge methods the repository allows.
+    MergeMethods,
+    /// One a newer otd names and this build does not know.
+    #[serde(other)]
+    Other,
+}
+
+impl PullRequestPart {
+    /// It in a sentence: "the review threads".
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Diff => "the diff",
+            Self::Files => "the list of changed files",
+            Self::ReviewThreads => "the review threads",
+            Self::Comments => "the conversation",
+            Self::Approvals => "the approvals",
+            Self::Checks => "the checks",
+            Self::Commits => "the commits",
+            Self::MergeMethods => "the allowed merge methods",
+            Self::Other => "a part of it",
+        }
+    }
+
+    /// Several in a sentence: "the checks, the approvals and the commits".
+    #[must_use]
+    pub fn labels(parts: &[Self]) -> String {
+        match parts {
+            [] => String::new(),
+            [only] => only.label().to_owned(),
+            [first @ .., last] => format!(
+                "{} and {}",
+                first
+                    .iter()
+                    .map(|part| part.label())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                last.label()
+            ),
+        }
+    }
+}
+
+/// A part the forge did not give, and why in plain words. What it holds is unknown, not empty.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MissingPullRequestPart {
+    pub part: PullRequestPart,
+    /// For a person: no CLI output and no API address (those are in otd's log).
+    pub reason: String,
+}
+
 /// Everything a forge says about one pull request (plan 01a2a1b0). A field the forge does not
-/// report is `None` (a list the forge has no way to read is `None` too, not empty).
+/// report is `None` (a list the forge has no way to read is `None` too, not empty). A part that
+/// could not be read this time is named in `missing`, and its field says nothing.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PullRequestDetail {
@@ -367,12 +473,79 @@ pub struct PullRequestDetail {
     pub checks: Option<Vec<PullRequestCheck>>,
     #[serde(default)]
     pub commits: Vec<PullRequestCommit>,
+    /// Empty when they were not asked for (`pullRequests.files` reads them by the page).
     #[serde(default)]
     pub files: Vec<PullRequestFile>,
+    /// How many files it changes, when the forge says; `files` may hold fewer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed_files: Option<u32>,
+    /// Why `files` does not hold every file, when they were asked for and it does not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files_left_out: Option<String>,
     /// How many workflow runs wait for a maintainer to approve them (a fork's pull request on
     /// GitHub); `None` when the forge does not say.
     #[serde(default)]
     pub awaiting_runs: Option<u32>,
+    /// The parts that could not be read. Empty from an otd that fails the whole read instead.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing: Vec<MissingPullRequestPart>,
+}
+
+impl PullRequestDetail {
+    /// Say that `part` could not be read, dropping what its field holds. The first reason stays.
+    pub fn mark_missing(&mut self, part: PullRequestPart, reason: impl Into<String>) {
+        match part {
+            PullRequestPart::Diff => {
+                for file in &mut self.files {
+                    file.patch = None;
+                }
+            }
+            PullRequestPart::Files => self.files.clear(),
+            PullRequestPart::ReviewThreads => self.review_threads = None,
+            PullRequestPart::Comments => self.comments.clear(),
+            PullRequestPart::Checks => self.checks = None,
+            PullRequestPart::Commits => self.commits.clear(),
+            PullRequestPart::MergeMethods => self.allowed_merge_methods = None,
+            // Who was asked to review is the pull request's own record.
+            PullRequestPart::Approvals | PullRequestPart::Other => {}
+        }
+        if self.missing_reason(part).is_none() {
+            self.missing.push(MissingPullRequestPart {
+                part,
+                reason: reason.into(),
+            });
+        }
+    }
+
+    /// Why `part` could not be read; `None` when it was.
+    #[must_use]
+    pub fn missing_reason(&self, part: PullRequestPart) -> Option<&str> {
+        self.missing
+            .iter()
+            .find(|missing| missing.part == part)
+            .map(|missing| missing.reason.as_str())
+    }
+
+    /// Why the patches are not here although the forge has them: the diff, or even the list of
+    /// files, could not be read.
+    #[must_use]
+    pub fn diff_missing(&self) -> Option<&str> {
+        self.missing_reason(PullRequestPart::Diff)
+            .or_else(|| self.missing_reason(PullRequestPart::Files))
+    }
+
+    /// The parts somebody merging would want to have seen, and that could not be read.
+    #[must_use]
+    pub fn unread_before_merge(&self) -> Vec<PullRequestPart> {
+        [
+            PullRequestPart::Checks,
+            PullRequestPart::Approvals,
+            PullRequestPart::ReviewThreads,
+        ]
+        .into_iter()
+        .filter(|part| self.missing_reason(*part).is_some())
+        .collect()
+    }
 }
 
 #[cfg(test)]
@@ -398,6 +571,36 @@ mod tests {
         assert_eq!(serde_json::from_value::<RepositoryPullRequest>(json)?, pull);
         pull.from_fork = Some(false);
         assert_eq!(serde_json::to_value(&pull)?["fromFork"], false);
+        Ok(())
+    }
+
+    #[test]
+    fn a_missing_part_is_left_out_of_the_json_when_there_is_none_and_a_newer_one_is_read()
+    -> serde_json::Result<()> {
+        let mut pull = PullRequestDetail {
+            checks: Some(Vec::new()),
+            review_threads: Some(Vec::new()),
+            ..PullRequestDetail::default()
+        };
+        let json = serde_json::to_value(&pull)?;
+        assert_eq!(json.get("missing"), None);
+        // An older otd sends no such field.
+        assert_eq!(serde_json::from_value::<PullRequestDetail>(json)?, pull);
+
+        pull.mark_missing(PullRequestPart::Checks, "why");
+        pull.mark_missing(PullRequestPart::Checks, "again");
+        assert_eq!(pull.checks, None);
+        assert_eq!(pull.missing_reason(PullRequestPart::Checks), Some("why"));
+        assert_eq!(pull.unread_before_merge(), [PullRequestPart::Checks]);
+        assert_eq!(pull.diff_missing(), None);
+        let mut json = serde_json::to_value(&pull)?;
+        assert_eq!(
+            json["missing"],
+            serde_json::json!([{ "part": "checks", "reason": "why" }])
+        );
+        json["missing"][0]["part"] = "somethingNewer".into();
+        let newer: PullRequestDetail = serde_json::from_value(json)?;
+        assert_eq!(newer.missing[0].part, PullRequestPart::Other);
         Ok(())
     }
 

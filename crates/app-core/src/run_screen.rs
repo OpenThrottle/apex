@@ -232,7 +232,8 @@ pub struct RunView {
     /// The run has not settled: output is still being polled.
     pub is_running: bool,
     pub tasks: Vec<TaskRowView>,
-    /// The facts strip: progress, agent and model, branch, pull request, heartbeat.
+    /// The facts behind the toolbar's status button: progress, agent and model, branch, pull
+    /// request, heartbeat and browser.
     pub facts: Vec<FactView>,
     /// The shared task rail, the scoped task selected.
     pub rail: RailView,
@@ -1025,8 +1026,49 @@ impl RunScreen {
         }
     }
 
-    /// The title-bar toolbar: breadcrumb, Copy output, Open worktree, and Cancel run while the run
-    /// is live, else Run plan or Resume from task N.
+    /// The run's status in words, and its tone.
+    fn status(&self) -> (String, Tone) {
+        let cancelling = self.is_open()
+            && (self.cancelling
+                || self
+                    .run
+                    .as_ref()
+                    .is_some_and(|r| r.cancel_requested_at.is_some()));
+        match &self.run {
+            None => ("No run yet".to_owned(), Tone::Neutral),
+            Some(_) if cancelling => ("Cancelling…".to_owned(), Tone::Warning),
+            Some(run) if run.recovered_at.is_some() => (
+                format!("{} · recovered by hand", run_label(run.status)),
+                Tone::of_run(run.status),
+            ),
+            Some(run) => (run_label(run.status).to_owned(), Tone::of_run(run.status)),
+        }
+    }
+
+    /// The run's facts: progress, agent, branch, pull request, heartbeat and browser.
+    fn facts(&self) -> Vec<FactView> {
+        let done = self.tasks.iter().filter(|t| t.status.is_resolved()).count();
+        let progress = progress_label(done, self.tasks.len(), None);
+        let mut facts = run_layout::facts(
+            if progress.is_empty() {
+                "No tasks"
+            } else {
+                &progress
+            },
+            self.run.as_ref(),
+            self.clock.now_ms(),
+        );
+        if let Some(run) = &self.run
+            && let Some((id, servers)) = &self.mcp_servers
+            && *id == run.id
+        {
+            facts.push(run_layout::browser_fact(run, servers));
+        }
+        facts
+    }
+
+    /// The title-bar toolbar: breadcrumb, the status button, Copy output, Open worktree, and Cancel run
+    /// while the run is live, else Run plan or Resume from task N.
     #[must_use]
     pub fn toolbar(&self) -> RouteToolbarView {
         let plan_id = self.plan_id.to_string();
@@ -1038,7 +1080,20 @@ impl RunScreen {
         let copy = self.output_text().is_empty().then_some("No output to copy");
         let close_out = self.close_out_block();
         let recover = self.recover_block();
+        let (label, tone) = if self.run.is_none() && self.loading {
+            ("Loading…".to_owned(), Tone::Neutral)
+        } else {
+            self.status()
+        };
         run_layout::run_toolbar(&run_layout::ToolbarInput {
+            status: run_layout::status_button(run_layout::StatusInput {
+                label: &label,
+                tone,
+                run: self.run.as_ref(),
+                online: self.online,
+                facts: self.facts(),
+                now: self.clock.now_ms(),
+            }),
             plan_title: self.title(),
             live_run: self.is_open(),
             resume_from: self.resume_from(),
@@ -1059,21 +1114,7 @@ impl RunScreen {
     pub fn view(&self) -> RunView {
         let done = self.tasks.iter().filter(|t| t.status.is_resolved()).count();
         let (subtitle, progress) = progress(done, self.tasks.len());
-        let cancelling = self.is_open()
-            && (self.cancelling
-                || self
-                    .run
-                    .as_ref()
-                    .is_some_and(|r| r.cancel_requested_at.is_some()));
-        let (run_status_label, run_tone) = match &self.run {
-            None => ("No run yet".to_owned(), Tone::Neutral),
-            Some(_) if cancelling => ("Cancelling…".to_owned(), Tone::Warning),
-            Some(run) if run.recovered_at.is_some() => (
-                format!("{} · recovered by hand", run_label(run.status)),
-                Tone::of_run(run.status),
-            ),
-            Some(run) => (run_label(run.status).to_owned(), Tone::of_run(run.status)),
-        };
+        let (run_status_label, run_tone) = self.status();
         let (banner, banner_tone) = match (&self.error, &self.run) {
             (Some(error), _) => (Some(error.clone()), Tone::Danger),
             (None, Some(run)) => match run.status {
@@ -1184,23 +1225,6 @@ impl RunScreen {
             .as_ref()
             .and_then(|r| r.agent_account.as_ref())
             .map(AgentAccountRecord::label);
-        let progress_text = progress_label(done, self.tasks.len(), None);
-        let mut facts = run_layout::facts(
-            if progress_text.is_empty() {
-                "No tasks"
-            } else {
-                &progress_text
-            },
-            self.run.as_ref(),
-            billed_account.as_deref(),
-            self.clock.now_ms(),
-        );
-        if let Some(run) = &self.run
-            && let Some((id, servers)) = &self.mcp_servers
-            && *id == run.id
-        {
-            facts.push(run_layout::browser_fact(run, servers));
-        }
         let task_scope_label = self
             .scope_task
             .and_then(|id| self.ordered_tasks().iter().position(|t| t.id == id))
@@ -1239,7 +1263,7 @@ impl RunScreen {
                     is_active: task.status == WorkStatus::InProgress && !task.in_review,
                 })
                 .collect(),
-            facts,
+            facts: self.facts(),
             rail,
             rail_open: self.rail_open,
             task_only: self.scope().is_some(),
@@ -2030,7 +2054,7 @@ mod tests {
     }
 
     #[test]
-    fn the_facts_strip_reads_the_run_and_the_clock() {
+    fn the_facts_and_the_status_button_read_the_run_and_the_clock() {
         let plan = PlanId::new_v7();
         let mut r = run(plan, RunStatus::InProgress);
         r.last_heartbeat_at = Some(UnixMillis(1_000_000 - 12_000));
@@ -2047,6 +2071,21 @@ mod tests {
             Some("https://example.com/pr/7")
         );
         assert_eq!(get("Branch").value, "ot/spikes");
+        let status = screen.toolbar().status.expect("status");
+        assert_eq!(
+            (status.label.as_str(), status.tone),
+            ("Running", Tone::Active)
+        );
+        assert_eq!(status.details.expect("details").facts, facts);
+
+        screen.set_clock(Clock::fixed(1_000_000 + 168_000));
+        let late = screen.toolbar().status.expect("status");
+        assert_eq!(
+            (late.label.as_str(), late.tone),
+            ("No heartbeat for 3 min", Tone::Warning)
+        );
+        screen.set_online(false);
+        assert_eq!(screen.toolbar().status.expect("status").label, "Running");
     }
 
     fn more_labels(screen: &RunScreen) -> Vec<String> {

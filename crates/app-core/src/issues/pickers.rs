@@ -3,10 +3,11 @@
 //!
 //! Every picker is a [`Picker`] over [`PickerItem`]s built from candidates the tracker lists.
 //! The candidates are kept in memory per repository ([`Kept`]); opening a picker shows what is
-//! kept and asks for the list again with `refresh`, so a stale list corrects itself while the
-//! user reads it.
+//! kept and asks the daemon, which answers from its own cache and decides when the tracker is
+//! asked again. Only "Refresh" and "Try again" skip that cache. A list that cannot be read and is
+//! not kept shows why, with "Try again": an empty picker means the tracker listed nothing.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use ot_client::domain::{
     IssueCapabilities, IssueLabel, IssueMilestone, IssuePermissions, IssuePriority,
@@ -18,11 +19,10 @@ use super::{
     Detail, Gate, IssueStateIcon, IssueTransitionView, IssueWrite, IssuesInput, IssuesScreen,
     rank_label, rank_of_word, rank_word, state_text, state_tone,
 };
-use crate::client::ClientFailure;
+use crate::client::{ClientFailure, FailureKind};
 use crate::common::OFFLINE_REASON;
 use crate::effect::Effect;
 use crate::picker::{ChipColorView, Picker, PickerItem, PickerView, chip_color};
-use crate::toasts::Toast;
 
 /// The kinds of candidates a picker lists.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -262,8 +262,15 @@ pub struct IssueChoicePickerView {
     pub search_placeholder: String,
     /// The rows, the query and the highlight.
     pub picker: PickerView,
-    /// The list is being read again behind the kept one (or read for the first time).
+    /// The list is read for the first time, or again because the user asked.
     pub loading: bool,
+    /// Why the list could not be read: "Could not read the people you can assign: …".
+    pub error: Option<String>,
+    /// Beside `error`; sends `RefreshPicker`.
+    pub retry_label: String,
+    /// "Refresh", for a list the tracker is asked for; sends `RefreshPicker`.
+    pub refresh_label: Option<String>,
+    pub can_refresh: bool,
     /// "Clear" is on offer: a single-select picker with something checked.
     pub can_clear: bool,
     pub clear_label: String,
@@ -306,7 +313,10 @@ pub(super) struct Kept {
     priorities: HashMap<RepositoryId, Vec<IssuePriority>>,
     /// What a loaded issue said its tracker can do and the viewer may do.
     caps: HashMap<RepositoryId, (IssueCapabilities, IssuePermissions)>,
-    loading: HashSet<(RepositoryId, IssueCandidateKind)>,
+    /// Reads on their way, and whether the user asked for one.
+    loading: HashMap<(RepositoryId, IssueCandidateKind), bool>,
+    /// Why the last read failed, where the user should know: nothing was kept, or they asked.
+    failures: HashMap<(RepositoryId, IssueCandidateKind), String>,
 }
 
 impl Kept {
@@ -337,6 +347,15 @@ impl Kept {
                 self.priorities.insert(repository_id, list);
             }
         }
+    }
+
+    /// Forget every list: the tracker or its login changed, so they may be another one's.
+    pub(super) fn forget_lists(&mut self) {
+        *self = Self {
+            caps: std::mem::take(&mut self.caps),
+            loading: std::mem::take(&mut self.loading),
+            ..Self::default()
+        };
     }
 
     fn has(&self, repository_id: RepositoryId, kind: IssueCandidateKind) -> bool {
@@ -496,22 +515,40 @@ fn parse_original(
 impl IssuesScreen {
     // ----- candidates -----
 
-    /// Ask for a kind of candidates, once at a time unless `refresh`.
+    /// Ask for a kind of candidates, once at a time. `refresh` (the user asked) skips the daemon's
+    /// cache, and does not wait for a read that uses it.
     fn load_candidates(
         &mut self,
         repository_id: RepositoryId,
         kind: IssueCandidateKind,
         refresh: bool,
     ) -> Option<Effect> {
-        if !self.online || (!refresh && self.kept.loading.contains(&(repository_id, kind))) {
+        let key = (repository_id, kind);
+        let on_its_way = self.kept.loading.get(&key);
+        if !self.online || on_its_way.is_some_and(|asked| *asked || !refresh) {
             return None;
         }
-        self.kept.loading.insert((repository_id, kind));
+        self.kept.loading.insert(key, refresh);
+        self.kept.failures.remove(&key);
         Some(Effect::LoadIssueCandidates {
             repository_id,
             kind,
             refresh,
         })
+    }
+
+    /// "Refresh" or "Try again" in the open picker.
+    fn refresh_picker(&mut self) -> Vec<Effect> {
+        let Some((repository_id, kind)) = self
+            .picker
+            .as_ref()
+            .and_then(|open| Some((open.repository_id, open.kind.candidates()?)))
+        else {
+            return Vec::new();
+        };
+        self.load_candidates(repository_id, kind, true)
+            .into_iter()
+            .collect()
     }
 
     /// After an issue loaded: read the types and milestones, quietly, to know whether those
@@ -539,25 +576,41 @@ impl IssuesScreen {
         refresh: bool,
         result: Result<IssueCandidates, ClientFailure>,
     ) -> Vec<Effect> {
-        self.kept.loading.remove(&(repository_id, kind));
+        let key = (repository_id, kind);
+        // A cached answer that lands while the user's refresh is on its way does not end that.
+        if refresh || self.kept.loading.get(&key) != Some(&true) {
+            self.kept.loading.remove(&key);
+        }
         match result {
             Ok(candidates) => {
                 self.kept.store(repository_id, candidates);
-                Vec::new()
+                self.kept.failures.remove(&key);
             }
-            // A quiet read that fails only leaves the control out.
-            Err(_) if !refresh => Vec::new(),
             Err(failure) => {
-                let what = match kind {
-                    IssueCandidateKind::Labels => "labels",
-                    IssueCandidateKind::Users => "people you can assign",
-                    IssueCandidateKind::Milestones => "milestones",
-                    IssueCandidateKind::Types => "issue types",
-                    IssueCandidateKind::Priorities => "priorities",
-                };
-                Toast::action_failed(format!("Could not read the {what}"), &failure)
+                // The daemon answers with the people it keeps of this tracker and login whatever
+                // the tracker says, so a refusal means those held here are of another one.
+                if kind == IssueCandidateKind::Users
+                    && !refresh
+                    && failure.kind == FailureKind::Invalid
+                {
+                    self.kept.users.remove(&repository_id);
+                }
+                if refresh || !self.kept.has(repository_id, kind) {
+                    let what = match kind {
+                        IssueCandidateKind::Labels => "labels",
+                        IssueCandidateKind::Users => "people you can assign",
+                        IssueCandidateKind::Milestones => "milestones",
+                        IssueCandidateKind::Types => "issue types",
+                        IssueCandidateKind::Priorities => "priorities",
+                    };
+                    let why = failure.message.trim_start_matches("invalid input: ");
+                    self.kept
+                        .failures
+                        .insert(key, format!("Could not read the {what}: {why}"));
+                }
             }
         }
+        Vec::new()
     }
 
     // ----- what the tracker and the viewer allow -----
@@ -825,6 +878,7 @@ impl IssuesScreen {
                 Vec::new()
             }
             IssuesInput::ClosePicker => self.close_picker(),
+            IssuesInput::RefreshPicker => self.refresh_picker(),
             IssuesInput::AssignYourself => self.assign_yourself(),
             IssuesInput::SetDuplicateDraft { text } => {
                 if let Some(detail) = &mut self.detail
@@ -994,7 +1048,7 @@ impl IssuesScreen {
             original: checked,
         });
         if let Some(candidates) = kind.candidates() {
-            effects.extend(self.load_candidates(repository_id, candidates, true));
+            effects.extend(self.load_candidates(repository_id, candidates, false));
         }
         if kind == IssuePickerKind::RowStatus
             && let Some(key) = row
@@ -1462,6 +1516,38 @@ impl IssuesScreen {
             return None;
         }
         let items = self.picker_items(open);
+        let list = open
+            .kind
+            .candidates()
+            .map(|kind| (open.repository_id, kind));
+        let held = list.is_none_or(|(repository_id, kind)| self.kept.has(repository_id, kind));
+        let error = list.and_then(|list| self.kept.failures.get(&list).cloned());
+        let loading = match (list, open.key.as_deref()) {
+            // A read behind the list on screen does not show.
+            (Some(list), _) => self
+                .kept
+                .loading
+                .get(&list)
+                .is_some_and(|asked| *asked || !held),
+            (None, Some(key)) if open.kind == IssuePickerKind::RowStatus => {
+                self.row_moves_for(key).1
+            }
+            (None, _) => false,
+        };
+        let mut picker = open.picker.view(&items);
+        // Without the list, no row does not mean there is nobody: it is on its way or `error` says why.
+        if !held {
+            picker.empty_message = picker
+                .empty_message
+                .filter(|_| !loading && error.is_none())
+                .map(|message| {
+                    if self.online {
+                        message
+                    } else {
+                        OFFLINE_REASON.to_owned()
+                    }
+                });
+        }
         let assignable = matches!(
             open.kind,
             IssuePickerKind::Assignees
@@ -1472,14 +1558,12 @@ impl IssuesScreen {
             kind: open.kind,
             title: open.kind.title().to_owned(),
             search_placeholder: open.kind.search_placeholder().to_owned(),
-            picker: open.picker.view(&items),
-            loading: match (open.kind.candidates(), open.key.as_deref()) {
-                (Some(kind), _) => self.kept.loading.contains(&(open.repository_id, kind)),
-                (None, Some(key)) if open.kind == IssuePickerKind::RowStatus => {
-                    self.row_moves_for(key).1
-                }
-                (None, _) => false,
-            },
+            picker,
+            loading,
+            error,
+            retry_label: "Try again".to_owned(),
+            refresh_label: list.is_some().then(|| "Refresh".to_owned()),
+            can_refresh: self.online && !loading,
             can_clear: open.picker.is_single() && !open.picker.checked().is_empty(),
             clear_label: "Clear".to_owned(),
             assign_yourself: (assignable && open.picker.checked().is_empty()).then(|| {

@@ -58,7 +58,9 @@
 //! A number key (no modifier) presses the button of the newest permission or question card that
 //! carries it as `data-key` (app-core words the keys: 1 allows once, 2 always allows in the thread, 3 denies, 4 allows on
 //! every run of the automation that started the turn, an option is its number), and stays out of text fields and the
-//! terminal. A choice that cannot be made now (a full automation list) carries no key.
+//! terminal. A choice that cannot be made now (a full automation list) carries no key. A pending card
+//! that is scrolled out of the thread's view takes no number key, and Enter on it only brings it back:
+//! nobody approves what they cannot see.
 //!
 //! The text fields here are plain (`input`, `textarea`): Cmd+B and Cmd+I are not bold or italic
 //! in any of them.
@@ -93,6 +95,15 @@ const EDITING = new Set(['left', 'right', 'up', 'down']);
 const within = (selector) => {
   const active = document.activeElement;
   return !!(active && active.closest && active.closest(selector));
+};
+// Whether enough of a pending card is in its thread's view to answer it by key: what `data-away` says
+// (request_card.rs), measured now. A card anywhere else is always shown whole.
+const cardShown = (card) => {
+  const thread = card.closest('.asks') && card.closest('.thread');
+  if (!thread) return true;
+  const a = card.getBoundingClientRect();
+  const b = thread.getBoundingClientRect();
+  return Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) >= 24;
 };
 const claim = (event, message) => {
   event.preventDefault();
@@ -180,14 +191,25 @@ window.addEventListener('keydown', (event) => {
     }
     return;
   }
+  // Enter on a pending card that is out of view shows it, and answers nothing.
+  if (event.key === 'Enter' && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
+    const card = document.activeElement;
+    if (card && card.matches('.asks .perm-card') && !cardShown(card)) {
+      event.preventDefault();
+      event.stopPropagation();
+      card.scrollIntoView({ block: 'end' });
+      return;
+    }
+  }
   // A number key presses the button of the card waiting on an answer that carries it
   // (`data-key`: the permission card's Allow once, Always allow, Deny and Allow on every run, a question's numbered options), unless
-  // a field or the terminal has the keyboard. The newest card with that key wins.
+  // a field or the terminal has the keyboard. The newest card in view with that key wins.
   if (/^[1-9]$/.test(event.key) && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
     if (!event.repeat
         && !within('input, textarea, select, [contenteditable]:not([contenteditable=false]), .term-host')) {
       const cards = document.querySelectorAll('.perm-card');
       for (let i = cards.length - 1; i >= 0; i--) {
+        if (!cardShown(cards[i])) continue;
         const button = cards[i].querySelector(`[data-key='${event.key}']:not(:disabled)`);
         if (button) {
           event.preventDefault();

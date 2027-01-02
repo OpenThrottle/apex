@@ -142,6 +142,41 @@ impl TrackerRegistry {
         })
     }
 
+    /// Which tracker, and which team, project or remote of it, `repository`'s issues live in, as text: what was
+    /// read for one identity is not another's. It names no login.
+    ///
+    /// # Errors
+    /// As [`Self::kind_of`], or a setting that cannot be read.
+    pub async fn identity(&self, repository: &Repository) -> Result<String, IssueError> {
+        let kind = self.kind_of(repository).await?;
+        let part = async |key| {
+            self.text(key, repository)
+                .await
+                .map(Option::unwrap_or_default)
+        };
+        let place = match kind {
+            _ if self.fake.is_some() => String::new(),
+            IssueTrackerKind::Linear => part(SettingKey::IssuesLinearTeam).await?,
+            IssueTrackerKind::Jira => format!(
+                "{} {}",
+                part(SettingKey::IssuesJiraSite).await?,
+                part(SettingKey::IssuesJiraProject).await?
+            ),
+            IssueTrackerKind::GitHub
+            | IssueTrackerKind::GitLab
+            | IssueTrackerKind::AzureDevOps
+            | IssueTrackerKind::Forgejo => {
+                let remote = repository.remote_url.as_deref();
+                format!(
+                    "{} {}",
+                    remote.and_then(clone_url_host).unwrap_or_default(),
+                    remote.and_then(remote_project_path).unwrap_or_default()
+                )
+            }
+        };
+        Ok(format!("{} {place}", kind.as_str()))
+    }
+
     /// Whether `kind`'s adapter for `repository` has to run in a checkout. GitHub and GitLab name
     /// the repository from its remote (`--repo`, the project path), so they need none; Azure and
     /// Forgejo read the checkout, and so does a GitHub or GitLab repository with no usable remote.

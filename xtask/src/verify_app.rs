@@ -144,7 +144,104 @@ const THEMES: &str = "tab:settings,sleep:1500,settingspage:appearance,sleep:1500
      themeside:light:solarized,themeside:dark:dracula,sleep:800,shot:split,\
      tab:chats,sleep:1500,chat:{visualchat},sleep:8000,shot:visual,termtoggle,sleep:3000,shot:terminal";
 
+/// The `run-status` scenarios' run before the app opens it: a long branch and the signed-in browser.
+const RUN_STATUS_START: &str = "UPDATE plan_runs SET driver = 'claude', model = 'opus', \
+       branch = 'ot/finalize-scheduled-webhook-tasks-01a2aa8d'; \
+     INSERT OR REPLACE INTO run_mcp_servers (run_id, name, included, sites) \
+       SELECT id, 'browser', 1, 'claude.ai' FROM plan_runs;";
+
+/// What changes in the run after each of those scenarios' shots. The triggers hold the heartbeat
+/// 3 minutes back while the run's executor goes on stamping it.
+const RUN_STATUS: &[(&str, &str)] = &[
+    (
+        "copied",
+        "UPDATE plan_runs SET pr_number = 412, pr_url = 'https://github.com/ot-verify/fixture/pull/412';",
+    ),
+    (
+        "pull-request",
+        "CREATE TRIGGER verify_late AFTER UPDATE OF last_heartbeat_at ON plan_runs \
+         WHEN NEW.last_heartbeat_at > unixepoch() * 1000 - 100000 BEGIN \
+           UPDATE plan_runs SET last_heartbeat_at = NEW.last_heartbeat_at - 185000 WHERE id = NEW.id; \
+         END;",
+    ),
+    ("phone-late", "DROP TRIGGER verify_late;"),
+    (
+        "offline",
+        "UPDATE plan_runs SET status = 'COMPLETED', settled_at = unixepoch() * 1000;",
+    ),
+    (
+        "finished",
+        "UPDATE plan_runs SET status = 'FAILED', settled_reason = 'the final validation failed';",
+    ),
+];
+
+/// The `run-status-light` and `run-status-dark` scenarios: one script, shot in each scheme.
+const RUN_STATUS_SCRIPT: &str = "sleep:1500,sessiondismiss,sleep:500,task:1,sleep:2000,paneltab:1,sleep:1000,fullrun,sleep:2500,\
+     shot:running,fitstall:.header.slim,fitstall:.run-output-bar,\
+     runstatus:open,sleep:600,shot:details,runstatus:branch,runstatus:copied,shot:copied,\
+     sleep:3500,runstatus:escape,runstatus:focused,shot:pull-request,\
+     runstatus:open,sleep:4000,fitstall:.run-facts,fitswide:.status-btn-label,shot:late-details,runstatus:close,runstatus:focused,\
+     window:760x700,sleep:1000,runstatus:open,sleep:600,shot:tablet-details,runstatus:close,\
+     window:390x844,sleep:1000,fitswide:.status-btn-label,shot:phone-late,sleep:4000,shot:phone,fitswide:.header.slim,\
+     fitstall:.header.slim,fitstall:.run-output-bar,runstatus:open,sleep:800,fitstall:.run-facts,\
+     runstatus:branch,runstatus:copied,shot:phone-details,runstatus:escape,runstatus:focused,\
+     moremenu,sleep:600,shot:phone-menu,moremenu,sleep:300,daemon:stop,sleep:3000,shot:offline,\
+     window:1100x760,daemon:start,sleep:5000,shot:finished,runstatus:refresh,sleep:2500,shot:failed,\
+     window:390x844,sleep:1000,shot:phone-failed,fitswide:.header.slim";
+
+const BACKDROPS: &str = "tab:plans,sleep:2000,shot:page,openpalette,sleep:1000,shot:palette,\
+     backdrop:palette,sleep:800,shot:palette-closed,\
+     palettetype:Report a bug,sleep:800,palettekey:enter,sleep:1000,shot:modal,\
+     backdrop:modal,sleep:800,shot:modal-closed,\
+     appearancekey,sleep:1500,openpalette,sleep:1000,shot:palette-next-scheme,backdrop:palette,sleep:800,\
+     tab:settings,sleep:1500,settingspage:appearance,sleep:1500,theme:dusk,sleep:1000,\
+     openpalette,sleep:1000,shot:palette-custom-theme";
+
+/// What `gh` prints when GitHub refuses a pull request's diff.
+const TOO_LARGE: &str = "could not find pull request diff: HTTP 406: Sorry, the diff exceeded the maximum number of files (300). (https://api.github.com/repos/acme/fixture/pulls/15) PullRequest.diff too_large";
+
 const SCENARIOS: &[Scenario] = &[
+    Scenario {
+        name: "run-status-light",
+        about: "a plan run's page: its status button and the details behind it, the branch copied, a pull request opened, \
+                a late heartbeat with the details open, the sheet and the more menu on a phone, offline, finished and failed",
+        open_task: false,
+        open_plan: true,
+        window: Some("1100x760"),
+        remote: false,
+        bundled: false,
+        script: RUN_STATUS_SCRIPT,
+    },
+    Scenario {
+        name: "run-status-dark",
+        about: "the same as `run-status-light`, in dark",
+        open_task: false,
+        open_plan: true,
+        window: Some("1100x760"),
+        remote: false,
+        bundled: false,
+        script: RUN_STATUS_SCRIPT,
+    },
+    Scenario {
+        name: "backdrops-dark",
+        about: "what dims the page behind the command palette and a modal, in the dark scheme: each opened and closed by a click on it, then the palette in the system's scheme and over a saved theme",
+        open_task: false,
+        open_plan: true,
+        window: Some("1200x800"),
+        remote: false,
+        bundled: false,
+        script: BACKDROPS,
+    },
+    Scenario {
+        name: "backdrops-light",
+        about: "the same in the light scheme, then in the dark one",
+        open_task: false,
+        open_plan: true,
+        window: Some("1200x800"),
+        remote: false,
+        bundled: false,
+        script: BACKDROPS,
+    },
     Scenario {
         name: "action-preview",
         about: "a shared action with openPreview: run, waiting with Open on its row and terminal, \
@@ -333,6 +430,26 @@ const SCENARIOS: &[Scenario] = &[
                  activity:hide-all,sleep:800,shot:hide-all,\
                  activity:zen,sleep:800,shot:zen,\
                  palettetype:Activity,sleep:1000,shot:palette",
+    },
+    Scenario {
+        name: "tool-names",
+        about: "a turn with a step of every kind and tools with long, short and malformed names: the live line, the rows at desktop, \
+                tablet and phone width and at the largest text, a tool's exact name in its opened row, then the card of an MCP tool \
+                and its settled line",
+        open_task: false,
+        open_plan: false,
+        window: Some("1100x900"),
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,sessiondismiss,chat:{stepschat},sleep:3000,send:scripted-tools,sleep:4000,shot:live-line,sleep:13000,\
+                 fitswide:.asks,shot:card,activityline:2,sleep:1000,reveal:.act-steps,sleep:500,toolrows,shot:rows,\
+                 activitystep:3,sleep:800,toolrows,fitswide:.act-detail,shot:row-opened,\
+                 window:820x900,sleep:1200,toolrows,shot:tablet,window:390x844,sleep:1200,reveal:.act-steps,sleep:500,toolrows,\
+                 fitswide:.act-detail,shot:phone,\
+                 activitystep:3,window:390x1000,textlarger,sleep:300,textlarger,sleep:300,textlarger,sleep:300,textlarger,sleep:300,textlarger,sleep:1000,\
+                 reveal:.act-tool,sleep:500,toolrows,shot:phone-largest-text,reveal:.perm-card,sleep:500,fitswide:.asks,shot:phone-largest-card,\
+                 window:1500x900,sleep:1200,reveal:.act-steps,sleep:500,toolrows,shot:largest-text,\
+                 activityline:2,sleep:500,permissionkey:1,sleep:2500,openresolved,sleep:1000,reveal:.resolved,sleep:500,shot:settled",
     },
     Scenario {
         name: "thread-find",
@@ -961,6 +1078,96 @@ const SCENARIOS: &[Scenario] = &[
         script: "tab:chats,sleep:1500,modelpicker,sleep:800,shot:model-picker",
     },
     Scenario {
+        name: "model-picker-room",
+        about: "the model picker in windows of several sizes: beside, below, above and over its chip, the tight \
+                layout, and its states for an agent not set up, no match and a fixed effort",
+        open_task: false,
+        open_plan: false,
+        window: Some("930x440"),
+        remote: false,
+        bundled: false,
+        script: "tab:repositories,sleep:800,openrepo:fixture,sleep:800,newthreadin,sleep:1500,modelpicker,sleep:500,\
+                 shot:beside-930x440,modelpanel:right:full:3,\
+                 modelsearch:opencode,sleep:500,shot:beside-long-list,modelpanel:right:full:4,\
+                 modelpick:close,sleep:400,modelpicker,sleep:500,\
+                 modelpick:effortright,sleep:400,shot:effort-stepped,modelpick:effortleft,sleep:300,\
+                 window:930x900,sleep:500,modelpanel:below:full:3,shot:below-930x900,\
+                 window:800x440,sleep:500,modelpanel:over:full:3,shot:over-800x440,\
+                 window:930x330,sleep:500,modelpanel:right:tight:2,shot:tight-930x330,\
+                 window:720x220,sleep:500,modelpanel:over:tight:0,shot:tight-scrolls-720x220,\
+                 window:930x440,sleep:500,modelsearch:copilot,sleep:400,modelpick:first,sleep:500,shot:fixed-effort,\
+                 modelpick:notready,sleep:400,shot:not-set-up,\
+                 modelsearch:zzz,sleep:500,shot:no-match,modelpick:clear,sleep:400,modelpick:2,sleep:400,modelpanel:right:full:3,\
+                 modelpick:close,sleep:400,window:1100x800,tab:chats,sleep:1000,chat:Fixture thread,sleep:1500,\
+                 modelpicker,sleep:500,modelpanel:above:full:3,shot:above-in-a-thread",
+    },
+    Scenario {
+        name: "model-picker-touch",
+        about: "the model picker on touch screens: a tablet's taller rows, a phone's sheet, and the sheet on the \
+                on-screen keyboard while searching",
+        open_task: false,
+        open_plan: false,
+        window: Some("768x900"),
+        remote: false,
+        bundled: false,
+        script: "popovertouch,tab:repositories,sleep:800,openrepo:fixture,sleep:800,newthreadin,sleep:1500,modelpicker,sleep:500,\
+                 modelpanel:below:full:3,fitstall:.model-rail,fitstall:.model-foot,shot:tablet,\
+                 window:390x844,sleep:700,modelpanel:sheet:sheet:3,fitstall:.model-foot,shot:phone,\
+                 modelpick:4,sleep:400,shot:phone-other-agent,fitstall:.model-pills,popoverkeyboard:336,sleep:400,modelsearch:o,sleep:600,\
+                 modelpanel:sheet:sheet:2,shot:phone-keyboard-search,popovertouch,modelsearch:zzz,sleep:500,shot:phone-no-match",
+    },
+    Scenario {
+        name: "anchored-popovers",
+        about: "the other popovers that open from their own button, in a short window: the plus menu, access, \
+                the folder and worktree pickers, a project filter, a setting's layers and a pull request filter",
+        open_task: false,
+        open_plan: false,
+        window: Some("930x440"),
+        remote: false,
+        bundled: false,
+        script: "tab:repositories,sleep:800,openrepo:fixture,sleep:800,newthreadin,sleep:1500,\
+                 plusmenu,sleep:400,popoverfits:.plus-menu,shot:plus,hover:.plus-menu [role=menuitem],sleep:900,shot:plus-tip,menuoutside,sleep:300,\
+                 accessmenu,sleep:400,popoverfits:.access-popover,shot:access,menuoutside,sleep:300,\
+                 targetsopen,sleep:500,popoverfits:.target-picker,shot:folders,menuoutside,sleep:300,\
+                 worktreemenu,sleep:500,popoverfits:.target-picker,shot:worktree,menuoutside,sleep:300,\
+                 tab:plans,sleep:1000,projectfilter,sleep:500,popoverfits:.popover-list,shot:project-filter,menuoutside,sleep:300,\
+                 tab:settings,sleep:800,settingspage:source-control,sleep:1200,layers:sourceControl.draft,sleep:800,\
+                 popoverfits:.ws-layers-popover,shot:layers,menuoutside,sleep:300,\
+                 tab:pullrequests,sleep:4000,prfilter:state,sleep:500,popoverfits:.prs-pop,shot:pull-request-filter",
+    },
+    Scenario {
+        name: "folder-picker",
+        about: "a new thread's folder picker over two repositories of folders with long names: picked rows on top, \
+                ticking by key and by press, Start here, a search by branch and by path, the limit, and a narrow window",
+        open_task: false,
+        open_plan: false,
+        window: Some("1100x800"),
+        remote: false,
+        bundled: false,
+        script: "tab:repositories,sleep:800,openrepo:fixture,sleep:800,newthreadin,sleep:1500,\
+                 targetsopen,sleep:500,popoverfits:.folder-picker,shot:one-picked,\
+                 targetkey:down,targetkey:down,targetkey:down,sleep:300,shot:highlighted,targetkey:space,sleep:100,shot:just-ticked,\
+                 sleep:1500,targetsearch:browser,sleep:500,shot:search,targetpick:3,sleep:1700,shot:search-ticked,\
+                 targetsearch:ot-verify/wt,sleep:500,shot:search-path,targetsearch:monorepo,sleep:500,targetpick:4,sleep:1700,\
+                 targetstart:1,sleep:500,targetsearch:,sleep:500,popoverfits:.folder-picker,shot:limit,\
+                 window:340x700,sleep:900,shot:narrow,targetsearch:button,sleep:500,shot:narrow-search,targetsearch:,sleep:300,\
+                 window:1100x800,sleep:600,targetpick:1,sleep:500,shot:unticked",
+    },
+    Scenario {
+        name: "folder-picker-touch",
+        about: "that picker on touch screens: a tablet's taller rows and a phone's sheet, with a search on its \
+                on-screen keyboard",
+        open_task: false,
+        open_plan: false,
+        window: Some("768x900"),
+        remote: false,
+        bundled: false,
+        script: "popovertouch,tab:repositories,sleep:800,openrepo:fixture,sleep:800,newthreadin,sleep:1500,\
+                 targetsopen,sleep:500,targetpick:3,sleep:1700,popoverfits:.folder-picker,shot:tablet,\
+                 window:390x844,sleep:900,popoverfits:.folder-picker,fitstall:.picked-targets,fitstall:.target-groups,shot:phone,targetstart:1,sleep:500,\
+                 popoverkeyboard:336,sleep:400,targetsearch:performance,sleep:600,popoverfits:.folder-picker,shot:phone-search",
+    },
+    Scenario {
         name: "default-access",
         about: "Settings › Permissions with a repository's default mode, and a new thread saying \
                 where its mode came from",
@@ -1243,6 +1450,70 @@ const SCENARIOS: &[Scenario] = &[
                  permissionscope:2,sleep:1500,shot:repository-rules",
     },
     Scenario {
+        name: "ask-scroll",
+        about: "a permission card and a question taller than the window at the end of a long thread, in one scroll with it: one arriving \
+                while the user reads further up, one at the bottom, number keys and Enter on a card out of view, Show request, the arrow \
+                keys, typed text kept, then both answered; and another thread's card opened after scrolling this one",
+        open_task: false,
+        open_plan: false,
+        window: Some("1100x720"),
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:{visualchat},sleep:4000,send:scripted-ask-tall,sleep:4000,askcard:scroll=500,shot:reading,\
+                 sleep:7500,askcard:still,askcard:away,shot:arrived-while-reading,askcard:show,sleep:500,askcard:shown,askcard:focused,\
+                 askcard:whole,shot:permission-answers,sleep:9000,askcard:shown,askcard:focused,askcard:whole,shot:question-end,\
+                 askcard:scroll=500,sleep:400,shot:question-middle,askcard:down,askcard:down,sleep:500,shot:arrow-keys,\
+                 askcard:scroll=1000,sleep:400,shot:both-cards,askcard:scroll=2600,sleep:500,askcard:away,numberkey:1,sleep:1500,\
+                 askcard:away,askcard:still,shot:number-key-ignored,askcard:enter,sleep:500,askcard:focused,askcard:shown,\
+                 askcard:type=Start with step 12,askcard:scroll=2600,sleep:500,askcard:away,askcard:show,sleep:500,askcard:shown,\
+                 askcard:typed=Start with step 12,numberkey:2,sleep:500,shot:typed-and-picked,askcard:enter,sleep:2500,askcard:shown,\
+                 shot:permission-left,askcard:scroll=900,sleep:400,shot:permission-top,numberkey:1,sleep:2500,shot:answered,\
+                 chat:{stepschat},sleep:3000,send:scripted-ask-tall STRIPE_KEY,sleep:13500,askcard:shown,chat:{visualchat},sleep:2000,\
+                 askcard:scroll=700,chat:{stepschat},sleep:2500,askcard:shown,shot:other-thread",
+    },
+    Scenario {
+        name: "ask-scroll-dock",
+        about: "the same cards in the plan chat's dock on a task's page: collapsed with its line that opens the chat, expanded, scrolled \
+                away and back; then as the sheet of a narrow window",
+        open_task: true,
+        open_plan: false,
+        window: Some("1200x900"),
+        remote: false,
+        bundled: false,
+        script: "sleep:5000,agent:scripted,sleep:1500,docksend:scripted-ask-tall,sleep:13000,shot:collapsed,askcard:open,sleep:1500,\
+                 askcard:shown,askcard:whole,shot:expanded,askcard:scroll=2600,sleep:500,askcard:away,shot:expanded-away,askcard:show,\
+                 sleep:500,askcard:shown,askcard:focused,window:390x844,sleep:1500,askcard:open,sleep:1000,fitswide:.asks,askcard:shown,shot:sheet,\
+                 askcard:scroll=2600,sleep:500,askcard:away,shot:sheet-away,askcard:show,sleep:500,askcard:focused,\
+                 numberkey:2,sleep:500,askcard:enter,sleep:2500,askcard:shown,shot:sheet-answered",
+    },
+    Scenario {
+        name: "ask-scroll-review",
+        about: "the same cards beside a thread's changes, then a secret's card, on a tablet-sized window",
+        open_task: false,
+        open_plan: false,
+        window: Some("1180x760"),
+        remote: false,
+        bundled: false,
+        script: "tab:chats,sleep:1500,chat:{editschat},sleep:5000,pane:split,sleep:2000,send:scripted-ask-tall,sleep:13000,askcard:shown,\
+                 askcard:whole,fitswide:.asks,shot:answers,askcard:scroll=2600,sleep:500,askcard:away,shot:away,askcard:show,sleep:500,\
+                 askcard:shown,askcard:focused,window:820x700,sleep:1500,askcard:shown,shot:tablet",
+    },
+    Scenario {
+        name: "ask-scroll-phone",
+        about: "a secret's card, then the other two, at the end of a long thread in a paired client at phone width, as in the iOS app",
+        open_task: false,
+        open_plan: false,
+        window: Some("390x844"),
+        remote: true,
+        bundled: false,
+        script: "sleep:2500,tab:plans,sleep:1500,tab:chats,sleep:1500,chat:{stepschat},sleep:4000,send:scripted-ask-tall STRIPE_KEY,\
+                 sleep:13500,askcard:shown,askcard:whole,fitswide:.asks,shot:secret,askcard:type=made-up-stripe-value,askcard:scroll=1500,\
+                 sleep:500,askcard:away,shot:secret-away,window:390x480,sleep:800,askcard:show,sleep:500,askcard:shown,askcard:focused,\
+                 askcard:typed=made-up-stripe-value,askcard:whole,shot:short,askcard:scroll=250,sleep:400,shot:short-up,window:390x844,sleep:800,\
+                 chat:{visualchat},sleep:3000,send:scripted-ask-tall,sleep:23000,askcard:shown,askcard:whole,fitswide:.asks,shot:question,\
+                 askcard:scroll=3600,sleep:500,askcard:away,shot:question-away",
+    },
+    Scenario {
         name: "unanswered-request",
         about: "a permission request and a question nobody answered, closed as in an automation run: \
                 the line of each",
@@ -1476,6 +1747,21 @@ const SCENARIOS: &[Scenario] = &[
                  tab:automations,sleep:2000,shot:list-check-failing",
     },
     Scenario {
+        name: "issue-people",
+        about: "the Issues page's Assignees filter on a fake forge that refuses to list its people: the reason with Try again, then the people once it answers; opened again they are there at once while the forge is down, Refresh says it failed and leaves them, an issue's Assignees picker has the same people, and so has the filter after the daemon came back",
+        open_task: false,
+        open_plan: false,
+        window: Some("1200x900"),
+        remote: false,
+        bundled: false,
+        script: "{itemruns}sleep:2000,tab:issues,sleep:2500,issuefilter:1,sleep:1500,shot:failed,\
+                 issuepicker:retry,sleep:800,shot:trying-again,sleep:4000,shot:people,\
+                 issuepicker:close,sleep:500,issuefilter:1,sleep:1000,shot:kept,\
+                 issuepicker:refresh,sleep:1500,shot:refresh-failed,issuepicker:close,sleep:500,\
+                 issueopen:1,sleep:2500,issuepicker:2,sleep:1000,shot:issue-assignees,issuepicker:close,sleep:500,\
+                 daemon:stop,sleep:2500,daemon:start,sleep:6000,tab:issues,sleep:2500,issuefilter:1,sleep:1000,shot:after-restart",
+    },
+    Scenario {
         name: "automation-item-runs-phone",
         about: "The same in a paired client at phone width: the waiting line, Run now's picker and the run it makes, the runs by subject and by tag, and an issue and a pull request with their runs",
         open_task: false,
@@ -1643,6 +1929,37 @@ const SCENARIOS: &[Scenario] = &[
         remote: false,
         bundled: false,
         script: "tab:settings,sleep:1500,settingspage:storage,sleep:1500,shot:storage,reclaimstorage,sleep:2000,shot:storage-reclaimed",
+    },
+    Scenario {
+        name: "storage-measuring",
+        about: "Settings › Storage while a clone cache too big to measure in time is walked: the \
+                database, WAL, snapshot and attachment sizes at once and Measuring… for the folders, \
+                then the cache as at least its size, and that size kept while it is measured again",
+        open_task: false,
+        open_plan: false,
+        window: Some("1100x900"),
+        remote: false,
+        bundled: false,
+        script: "tab:settings,sleep:1500,settingspage:storage,sleep:900,shot:measuring,\
+                 sleep:14000,shot:at-least,settingspage:general,sleep:800,settingspage:storage,\
+                 sleep:900,shot:measuring-again",
+    },
+    Scenario {
+        name: "storage-errors",
+        about: "Settings › Storage when the sizes cannot be read: Measuring…, the failure in the \
+                Storage card, Try again, Refresh failing with the sizes kept, then a refused Reclaim \
+                with its own error, and the sizes' error gone once they are measured again",
+        open_task: false,
+        open_plan: false,
+        window: Some("1100x1000"),
+        remote: false,
+        bundled: false,
+        script: "tab:settings,sleep:1500,settingspage:general,sleep:800,shot:before,sleep:800,\
+                 settingspage:storage,sleep:900,shot:measuring,sleep:13000,shot:failed,sleep:800,\
+                 retrystorage,sleep:900,shot:trying-again,sleep:13000,shot:measured,sleep:800,\
+                 refreshstorage,sleep:900,shot:refreshing,sleep:13000,reclaimstorage,sleep:6000,\
+                 reveal:[data-row=storage-failed],sleep:500,shot:both-errors,sleep:800,\
+                 refreshstorage,sleep:900,shot:error-cleared",
     },
     Scenario {
         name: "retention",
@@ -2255,6 +2572,23 @@ const SCENARIOS: &[Scenario] = &[
                  modelprice:row=claude-unpriced-large,sleep:800,modelprice:input=3,modelprice:output=15,\
                  modelprice:cacheread=0.3,modelprice:cachewrite=3.75,modelprice:save,sleep:2500,shot:price-not-on-attic,\
                  modelprice:close,sleep:1500,usagerescan,sleep:4000,shot:all-rescanned",
+    },
+    Scenario {
+        name: "usage-hover-dark",
+        about: "the Usage chart over the same calls with the pointer swept across it and back, off it, stepped with the arrow keys and closed with Escape, for Cost and for Tokens: no shot may have a gap in the fill, the line or the grid at a day left behind",
+        open_task: false,
+        open_plan: false,
+        window: None,
+        remote: false,
+        bundled: false,
+        script: "sleep:1500,newtab,tab:usage,sleep:4000,shot:before,\
+                 usagechart:0-100,usagechart:100-50,sleep:500,shot:cost-swept,\
+                 usagechart:leave,sleep:500,shot:cost-left,\
+                 usagechart:50-60,usagechart:right,sleep:200,usagechart:right,sleep:200,usagechart:right,sleep:200,\
+                 usagechart:left,sleep:500,shot:cost-stepped,usagechart:escape,sleep:500,shot:cost-escaped,\
+                 usagechart:tokens,sleep:1000,usagechart:0-100,usagechart:100-50,sleep:500,shot:tokens-swept,\
+                 usagechart:right,sleep:200,usagechart:right,sleep:500,shot:tokens-stepped,\
+                 usagechart:leave,sleep:500,shot:tokens-left",
     },
     Scenario {
         name: "usage-approximate",
@@ -3064,6 +3398,81 @@ const SCENARIOS: &[Scenario] = &[
                  prdautomerge:on,sleep:2500,shot:auto-merge-on,\
                  tab:settings,sleep:1500,settingspage:threads,sleep:1500,reveal:[data-row=threads-strip-agent-credits],sleep:500,shot:setting,stripcredits:off,sleep:600,shot:setting-off,\
                  tab:pullrequests,sleep:2000,propen:1,sleep:2500,shot:credits-kept",
+    },
+    Scenario {
+        name: "pull-request-loading",
+        about: "a pull request's page on a fake forge that takes seconds to answer: its placeholders on each tab and in a 520 px and a phone-sized window (`fitswide`), then the page loaded in the same layout, a slow refresh keeping it on screen with the spinner in the refresh button, a first load that fails with its reason, Try again loading it, and a pull request with no description, reviewers or labels saying so",
+        open_task: false,
+        open_plan: false,
+        window: Some("1280x800"),
+        remote: false,
+        bundled: false,
+        script: "tab:pullrequests,sleep:3000,shot:list,propen:1,sleep:1000,shot:loading-overview,\
+                 prdtab:2,sleep:500,shot:loading-conversation,prdtab:3,sleep:500,shot:loading-checks,\
+                 prdtab:4,sleep:500,shot:loading-commits,prdtab:5,sleep:500,shot:loading-files,\
+                 prdtab:1,window:520x800,sleep:1000,shot:loading-narrow,fitswide:.pr-page,\
+                 window:390x844,sleep:1000,shot:loading-phone,fitswide:.pr-page,\
+                 window:1280x800,sleep:14000,shot:loaded,prdnote:Looks right,sleep:1500,shot:refreshing,sleep:5000,\
+                 window:520x800,sleep:1000,shot:loaded-narrow,fitswide:.pr-page,window:1280x800,sleep:500,\
+                 tab:pullrequests,sleep:5500,shot:list-again,propen:2,sleep:3000,shot:failed,\
+                 prdtryagain,sleep:3000,shot:tried-again",
+    },
+    Scenario {
+        name: "pull-request-missing",
+        about: "a pull request on a fake forge that refuses its diff as too large: its Overview, Conversation, Checks and Commits as always with no error, the Files tab with the files and why there is no diff, in a 520 px and a phone-sized window too (`fitswide`), Try again refused again and then answered; then one whose checks, approvals, threads, comments and commits could not be read, each shown as not known with a caution over Merge",
+        open_task: false,
+        open_plan: false,
+        window: Some("1280x800"),
+        remote: false,
+        bundled: false,
+        script: "tab:pullrequests,sleep:3000,propen:1,sleep:2500,shot:overview,prdtab:2,sleep:600,shot:conversation,\
+                 prdtab:3,sleep:600,shot:checks,prdtab:4,sleep:600,shot:commits,prdtab:5,sleep:1000,shot:files-no-diff,\
+                 window:520x800,sleep:1000,shot:files-narrow,fitswide:.pr-page,\
+                 window:390x844,sleep:1000,reveal:.pr-diff-missing,sleep:500,shot:files-phone,fitswide:.pr-page,\
+                 window:1280x800,sleep:1000,shot:before-retry,prdtryagain,sleep:1000,shot:trying-again,sleep:5000,shot:refused-again,\
+                 prdtryagain,sleep:2500,shot:diff-loaded,\
+                 prdtab:1,sleep:800,shot:unknown-overview,prdtab:2,sleep:600,shot:unknown-conversation,\
+                 prdtab:3,sleep:600,shot:unknown-checks,prdtab:4,sleep:600,shot:unknown-commits",
+    },
+    Scenario {
+        name: "pull-request-large",
+        about: "a pull request of 485 files on a fake forge: its details with the real count before any file is there, the Files tab's placeholders, the first 100 files with their patches and the \"100 of 485 files\" row; a file marked viewed and a draft comment kept while Load more files fails (the reason and Try again in that row), loads and adds files above the ones in view without moving them; every page loaded, a file the forge gives no patch of with why and the way to the forge, in a 520 px and a phone-sized window too (`fitswide`), then a push, which starts again from the first page and says so",
+        open_task: false,
+        open_plan: false,
+        window: Some("1280x800"),
+        remote: false,
+        bundled: false,
+        script: "tab:pullrequests,sleep:3000,propen:1,sleep:2000,shot:details-before-files,prdtab:5,sleep:500,shot:files-loading,\
+                 sleep:7000,shot:first-page,prdcomment:1:1:Why this line?,sleep:1000,prdviewed,sleep:1500,\
+                 reveal:.review-more,sleep:500,shot:end-of-first-page,prdmorefiles,sleep:1500,reveal:.review-more,sleep:500,shot:page-failed,\
+                 prdmorefiles,sleep:1000,reveal:.review-more,sleep:300,shot:loading-more,sleep:5000,shot:second-page,\
+                 reveal:.review-more,prdmorefiles,sleep:1500,reveal:.review-more,prdmorefiles,sleep:1500,\
+                 reveal:.review-more,sleep:500,shot:before-the-last,prdmorefiles,sleep:1500,shot:all-files,\
+                 prdfile:3,sleep:800,shot:no-patch,\
+                 window:520x800,sleep:1000,shot:no-patch-narrow,fitswide:.pr-page,window:390x844,sleep:1000,shot:phone,fitswide:.pr-page,\
+                 window:1280x800,sleep:1000,prdpush,sleep:4000,shot:after-push,\
+                 window:390x844,sleep:1000,reveal:.review-more,sleep:500,shot:more-phone,fitswide:.pr-page",
+    },
+    Scenario {
+        name: "pull-request-wide",
+        about: "a pull request on the fake forge with long branch, reviewer and label names, a wide table and a wide code block in its description and all three merge methods: nothing on its Overview sticks out sideways (`fitswide`) in the default 980 x 700 window, with the side column at its narrowest, in a 520 px and a phone-sized window or with larger text; a merge method picked with the arrow keys (`prdmergekey`), the ends of the table and the code reached, and the Files tab's review verdicts wrapping",
+        open_task: false,
+        open_plan: false,
+        window: Some("980x700"),
+        remote: false,
+        bundled: false,
+        script: "tab:pullrequests,sleep:3000,propen:1,sleep:2500,shot:overview,fitswide:.pr-page,fitswide:.pr-side,\
+                 reveal:.pr-merge,sleep:500,shot:merge,\
+                 prdmergekey:right,sleep:600,prdmergekey:right,sleep:600,shot:rebase-by-keyboard,prdmergekey:right,sleep:600,\
+                 reveal:.pr-overview td:last-child,sleep:500,shot:table-end,\
+                 window:840x800,sleep:1000,reveal:.pr-merge,sleep:500,shot:narrowest-side,fitswide:.pr-page,fitswide:.pr-side,\
+                 window:520x800,sleep:1000,reveal:.pr-merge,sleep:500,shot:narrow,fitswide:.pr-page,fitswide:.pr-side,\
+                 prdtab:5,sleep:1000,prdcomment:1:1:Why this line?,sleep:1000,shot:verdicts,fitswide:.pr-review-bar,\
+                 window:390x844,sleep:1000,shot:verdicts-phone,fitswide:.pr-review-bar,\
+                 prdtab:1,sleep:1000,reveal:.pr-merge,sleep:500,shot:phone,fitswide:.pr-page,fitswide:.pr-side,\
+                 window:980x700,sleep:1000,textlarger,sleep:300,textlarger,sleep:1000,reveal:.pr-merge,sleep:500,shot:larger-text,fitswide:.pr-page,fitswide:.pr-side,\
+                 reveal:.pr-side [aria-label=Reviewers],sleep:500,shot:long-names,\
+                 window:390x844,sleep:1000,prdtab:5,sleep:1000,reveal:.pr-review-bar,sleep:500,shot:verdicts-wrapped,fitswide:.pr-review-bar",
     },
     Scenario {
         name: "pull-request-stack",
@@ -4330,6 +4739,76 @@ fn put_fixture_behind(sandbox: &Path) -> anyhow::Result<()> {
         )?;
     }
     git(&ahead, &["push", "--quiet", "origin", "main"])
+}
+
+/// Worktrees of the fixture with the names real ones have, and a second repository, for the folder
+/// picker's scenarios. The daemon reads them as it reads any other: they are in its database.
+fn put_many_folders(sandbox: &Path, repository: &str) -> anyhow::Result<()> {
+    const SECOND: &str = "01a2b000-0000-7000-8000-00000000f000";
+    // The folder, and its branch; none is a folder whose branch is not known.
+    const FOLDERS: &[(&str, Option<&str>)] = &[
+        ("chat-session-drawer", None),
+        (
+            "openthrottle-apex-chat-built-in-browser-plans-01a27b97",
+            Some("chat/built-in-browser-plans-01a27b97"),
+        ),
+        ("daemon-verified-start", None),
+        ("deferred-agent-drivers", None),
+        ("file-mentions", None),
+        ("macos-uninstall", None),
+        (
+            "ot-apex-performance-profile-the-dioxus-app-01a25c16",
+            Some("ot/fix-gate-timing-flakes-under-load-01a25777"),
+        ),
+        (
+            "ot-actions-suggest-actions-from-the-reposit-01a24fee",
+            Some("ot/actions-suggest-actions-from-the-reposit-01a24fee"),
+        ),
+        (
+            "ot-allow-always-adds-schedule-command-01a2804e",
+            Some("ot/allow-always-adds-schedule-command-01a2804e"),
+        ),
+        (
+            "ot-browser-pane-native-tabs-presets-01a27bad",
+            Some("ot/warm-worktree-pool-reuse-01a27d9d"),
+        ),
+        (
+            "ot-fix-the-open-in-browser-button-on-the-re-01a27c72",
+            Some("ot/attach-visual-to-plan-01a27cfe"),
+        ),
+        (
+            "ot-signed-in-browser-agents-01a25310",
+            Some("ot/signed-in-browser-agents-01a25310"),
+        ),
+        (
+            "ot-windows-native-port-plan-01a291c5",
+            Some("ot/windows-native-port-plan-01a291c5"),
+        ),
+    ];
+    let mut sql = format!(
+        "INSERT OR IGNORE INTO repositories (id, name, created_at, updated_at) \
+         VALUES ('{SECOND}', 'OpenThrottle/monorepo', 1, 1);"
+    );
+    let second = [("monorepo", Some("main")), ("monorepo-docs", None)];
+    let all = FOLDERS
+        .iter()
+        .map(|folder| (repository, "worktree", folder))
+        .chain([
+            (SECOND, "primary", &second[0]),
+            (SECOND, "worktree", &second[1]),
+        ]);
+    for (n, (repository, kind, (folder, branch))) in all.enumerate() {
+        let path = sandbox.join("wt").join(folder);
+        fs::create_dir_all(&path)?;
+        let branch = branch.map_or_else(|| "NULL".to_owned(), |branch| format!("'{branch}'"));
+        sql.push_str(&format!(
+            "INSERT OR IGNORE INTO repository_checkouts \
+             (id, repository_id, kind, path, branch, display_name, created_at, updated_at) \
+             VALUES ('01a2b000-0000-7000-8000-{n:012}', '{repository}', '{kind}', '{}', {branch}, '{folder}', 1, 1);",
+            path.display()
+        ));
+    }
+    sandbox_sql(sandbox, &sql).map(drop)
 }
 
 /// Run SQL on the sandbox's own database.
@@ -5771,12 +6250,21 @@ fn drive(
         sandbox.stop_daemon();
         sandbox.start_daemon()?;
     }
+    if matches!(scenario.name, "storage-measuring" | "storage-errors") {
+        // macOS's own folder stands in for a huge cache: it is on every Mac and nothing can write
+        // to it.
+        std::os::unix::fs::symlink("/System", sandbox.dir.join("data/worktree-cache"))?;
+        sandbox.storage_errors = scenario.name == "storage-errors";
+    }
     if scenario.name == "slim-worktree" {
         sandbox.fill_worktree_after = Some("thread-before");
     }
     if scenario.name == "auto-pull" {
         put_fixture_behind(&sandbox.dir)?;
         sandbox.untracked_file_after = Some("updated");
+    }
+    if scenario.name.starts_with("folder-picker") {
+        put_many_folders(&sandbox.dir, &sandbox.seeded.repository)?;
     }
     if scenario.name == "sparse-checkout" {
         let repo = sandbox.dir.join("fixture/repo");
@@ -5824,6 +6312,10 @@ fn drive(
     if scenario.name == "remote-terminal" {
         sandbox.access_after = vec![("action-run", "standard")];
     }
+    if scenario.name.starts_with("run-status") {
+        sandbox_sql(&sandbox.dir, RUN_STATUS_START)?;
+        sandbox.sql_after = RUN_STATUS;
+    }
     if scenario.name == "theme-publish-light" {
         sandbox.themes_after = PUBLISHED_THEMES;
     }
@@ -5839,6 +6331,52 @@ fn drive(
         sandbox.script_pull_requests(
             r#"{"extra": 5, "extraAuthor": "a-contributor-with-quite-a-long-login"}"#,
         )?;
+    }
+    if scenario.name == "issue-people" {
+        const DOWN: &str = r#"{"peopleOutage": "Linear: Query too complex"}"#;
+        sandbox.script_pull_requests(DOWN)?;
+        sandbox.forge_after = vec![
+            (
+                "failed",
+                r#"{"peopleDelayMs": 3000, "people": ["dora", "erin"]}"#,
+            ),
+            ("people", DOWN),
+        ];
+    }
+    if scenario.name == "pull-request-loading" {
+        sandbox.forge_after = vec![
+            ("list", r#"{"delayMs": 24000}"#),
+            ("loading-phone", r#"{"delayMs": 4000}"#),
+            (
+                "list-again",
+                r#"{"outage": "HTTP 502: 502 Bad Gateway (https://api.github.com/graphql)"}"#,
+            ),
+            ("failed", r#"{"bare": true}"#),
+        ];
+    }
+    if scenario.name == "pull-request-missing" {
+        sandbox.script_pull_requests(&format!(r#"{{"missing": {{"diff": "{TOO_LARGE}"}}}}"#))?;
+        sandbox.forge_after = vec![
+            (
+                "before-retry",
+                r#"{"delayMs": 4000, "missing": {"diff": "HTTP 406: too_large"}}"#,
+            ),
+            (
+                "refused-again",
+                r#"{"missing": {"checks": "HTTP 502: Bad Gateway", "approvals": "HTTP 403: Forbidden", "reviewThreads": "HTTP 502: Bad Gateway", "comments": "HTTP 502: Bad Gateway", "commits": "unexpected EOF"}}"#,
+            ),
+        ];
+    }
+    if scenario.name == "pull-request-large" {
+        sandbox.script_pull_requests(r#"{"files": 485, "filesDelayMs": 7000}"#)?;
+        sandbox.forge_after = vec![
+            ("first-page", r#"{"files": 485, "filesFailPage": 2}"#),
+            ("page-failed", r#"{"files": 485, "filesDelayMs": 3000}"#),
+            ("second-page", r#"{"files": 485}"#),
+        ];
+    }
+    if scenario.name == "pull-request-wide" {
+        sandbox.script_pull_requests(r#"{"wide": true}"#)?;
     }
     if scenario.name == "pull-request-shared" {
         // This Mac loses its forge sign-in on the daemon's restart; `studio` keeps its own.
@@ -5889,7 +6427,10 @@ fn drive(
         }
         sandbox.restart_on_made_up_usage(0, false)?;
     }
-    if matches!(scenario.name, "usage-unpriced" | "usage-prices") {
+    if matches!(
+        scenario.name,
+        "usage-unpriced" | "usage-prices" | "usage-hover-dark"
+    ) {
         stub_agent(&sandbox.dir.join("agent-bin"))?;
         sandbox.restart_on_made_up_usage(0, true)?;
     }
@@ -5944,6 +6485,15 @@ fn drive(
         fs::write(
             sandbox.dir.join("app-prefs.json"),
             r#"{"appearance": {"lightTheme": "paper"}}"#,
+        )?;
+    }
+    if scenario.name.starts_with("backdrops-") {
+        let themes = sandbox.dir.join("app-themes");
+        fs::create_dir_all(&themes)?;
+        fs::write(
+            themes.join("dusk.json"),
+            r##"{"name":"Dusk","light":{"colors":{"surface":"#FDE9C8","tone-active":"#8A3B12"}},
+                "dark":{"colors":{"surface":"#241038","tone-active":"#F0A070"}}}"##,
         )?;
     }
     if scenario.name == "theme-image-light" {
@@ -6104,6 +6654,25 @@ fn watch(
             }
             if sandbox.fill_worktree_after == Some(*name) {
                 fill_and_age_worktree(&sandbox.dir).context("filling the thread's worktree")?;
+            }
+            if sandbox.storage_errors {
+                // The sizes are read from this table, so without it they cannot be.
+                let renamed = match *name {
+                    "before" | "measured" => Some(("chat_turn_snapshots", "snapshots_away")),
+                    "failed" | "both-errors" => Some(("snapshots_away", "chat_turn_snapshots")),
+                    _ => None,
+                };
+                if let Some((from, to)) = renamed {
+                    sandbox_sql(
+                        &sandbox.dir,
+                        &format!(
+                            "PRAGMA legacy_alter_table=ON; ALTER TABLE {from} RENAME TO {to};"
+                        ),
+                    )?;
+                }
+            }
+            if let Some((_, sql)) = sandbox.sql_after.iter().find(|(shot, _)| shot == name) {
+                sandbox_sql(&sandbox.dir, sql)?;
             }
             if sandbox.untracked_file_after == Some(*name) {
                 fs::write(

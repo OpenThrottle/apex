@@ -12,9 +12,14 @@
 //! the agent widens it. A full list draws the row disabled with why, and a command no entry can be
 //! made of draws only the quiet reason, in place of the row.
 //!
-//! The cards dock under the status strip, where the composer is, behind a "Needs you" strip
-//! ([`DockedAsks`]), so they never scroll away and the transcript does not jump. Once answered a
-//! card is a one-line record in the transcript (`TurnItemView::PermissionResolved`).
+//! The cards are the last thing in the thread's own scroll area, after the newest turn and behind a
+//! "Needs you" line ([`PendingAsks`]), at their full height: one scroll moves through the conversation
+//! and all of a card. The thread is `column-reverse`, so a card that arrives while the user is at the
+//! bottom shows its end, the answers, and one that arrives while they read further up moves nothing.
+//! A card that is scrolled out of view carries `data-away` ([`CARD_MOUNTED`]), which shows the status
+//! strip's "Show request" ([`ShowRequest`]); its number keys and Enter answer nothing meanwhile
+//! (`shortcuts.rs`). Once answered a card is a one-line record in the transcript
+//! (`TurnItemView::PermissionResolved`).
 //!
 //! App-core words every label, explanation and key ([`PermissionCardView`]); this file draws them
 //! and sends intents.
@@ -65,17 +70,73 @@ const PASTE_FILES: &str = "const card = document.getElementById('__CARD__');
 
 const ICON_ATTACH: &str = "M21 11.5l-8.5 8.5a5.5 5.5 0 0 1-7.8-7.8l9-9a3.7 3.7 0 0 1 5.2 5.2l-9 9a1.8 1.8 0 0 1-2.6-2.6l8.3-8.3";
 
-/// Moves focus to the newest card, unless the user is typing in a field.
-const FOCUS_NEWEST: &str = "const el = document.activeElement;
+/// Moves focus to the newest card, unless the user is typing in a field, and never scrolls to it. Then
+/// keeps `data-away` on each pending card that is out of the thread's view: less than 24px of it is
+/// seen, as the number keys count it (`shortcuts.rs`).
+const CARD_MOUNTED: &str = "const el = document.activeElement;
      if (!el || !el.closest || !el.closest('input, textarea, select, [contenteditable]:not([contenteditable=false])')) {
        const cards = document.querySelectorAll('.perm-card');
        if (cards.length) cards[cards.length - 1].focus({ preventScroll: true });
+     }
+     for (const card of document.querySelectorAll('.thread .asks .perm-card')) {
+       if (card.otWatched) continue;
+       card.otWatched = new IntersectionObserver(
+         (seen) => card.toggleAttribute('data-away', !seen[seen.length - 1].isIntersecting),
+         { root: card.closest('.thread'), rootMargin: '-24px 0px' });
+       card.otWatched.observe(card);
      }";
 
-/// The pending cards of the newest turn, docked above the composer behind a "Needs you" strip.
+/// Scrolls to the newest pending card that is out of view and gives it the keyboard, in the thread the
+/// button `__BUTTON__` belongs to. A card taller than the thread shows its end, where the answers are.
+const SHOW_REQUEST: &str = "const button = document.getElementById('__BUTTON__');
+     let thread = null;
+     for (let n = button; n && !thread; n = n.parentElement) thread = n.querySelector('.thread');
+     const cards = thread ? [...thread.querySelectorAll('.asks .perm-card')] : [];
+     const card = cards.filter((c) => c.hasAttribute('data-away')).pop();
+     if (card) {
+       // The very bottom keeps the thread at its newest line from here on.
+       if (card === cards[cards.length - 1]) thread.scrollTop = 0;
+       else card.scrollIntoView({ block: card.offsetHeight > thread.clientHeight ? 'end' : 'nearest' });
+       card.focus({ preventScroll: true });
+     }";
+
+/// Brings the choice with this id into view, once it is drawn: the scopes a row opens are not yet.
+fn show_choice(id: &str) {
+    document::eval(&format!(
+        "let tries = 0;
+         const show = () => {{
+           const row = document.getElementById('{id}');
+           if (row) row.scrollIntoView({{ block: 'nearest' }});
+           else if (tries++ < 30) requestAnimationFrame(show);
+         }};
+         show();"
+    ));
+}
+
+/// The status strip's way back to a pending card. Always there while a turn is open, and displayed only
+/// while a card of its thread is out of view (`app.css`, by the card's `data-away`).
+#[component]
+pub(crate) fn ShowRequest() -> Element {
+    let id = use_hook(|| format!("show-request-{}", uuid_like()));
+    let script = SHOW_REQUEST.replace("__BUTTON__", &id);
+    rsx! {
+        button {
+            r#type: "button",
+            class: "status-strip-btn status-strip-show",
+            id: "{id}",
+            "data-tip": "Scroll to the request that waits for you",
+            onclick: move |_| {
+                document::eval(&script);
+            },
+            "Show request"
+        }
+    }
+}
+
+/// The pending cards of the newest turn, at the end of the thread behind a "Needs you" line.
 /// Draws nothing when nothing waits.
 #[component]
-pub(crate) fn DockedAsks(turn_id: String, items: Vec<TurnItemView>) -> Element {
+pub(crate) fn PendingAsks(turn_id: String, items: Vec<TurnItemView>) -> Element {
     let waiting: Vec<TurnItemView> = items
         .into_iter()
         .filter(|item| {
@@ -100,7 +161,7 @@ pub(crate) fn DockedAsks(turn_id: String, items: Vec<TurnItemView>) -> Element {
         n => format!(" \u{b7} {n} waiting"),
     };
     rsx! {
-        section { class: "asks-dock", aria_label: "Needs you", "data-text-menu": "true",
+        section { class: "asks", aria_label: "Needs you",
             div { class: "asks-strip", role: "status",
                 span { class: "asks-strip-label", "Needs you" }
                 span { class: "asks-strip-what", "{what}{more}" }
@@ -242,6 +303,18 @@ enum Spot {
     Scope(Picker, usize),
 }
 
+impl Spot {
+    /// The id of this place's element on the card `card`.
+    fn element_id(self, card: &str) -> String {
+        match self {
+            Self::Row(i) => format!("{card}-row-{i}"),
+            Self::Scope(Picker::Always, i) => format!("{card}-scope-{i}"),
+            Self::Scope(Picker::Repository, i) => format!("{card}-repo-{i}"),
+            Self::Scope(Picker::Automation, i) => format!("{card}-every-{i}"),
+        }
+    }
+}
+
 /// What choosing a spot does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Act {
@@ -334,6 +407,11 @@ pub(crate) fn PermissionCard(
         }
     };
     let choices: Vec<PermissionChoice> = card.answers.iter().map(|a| a.choice).collect();
+    let id = use_hook(|| CopyValue::new(format!("perm-{}", uuid_like())));
+    let mut go_to = move |spot: Spot| {
+        active.set(spot);
+        show_choice(&spot.element_id(&id.peek()));
+    };
     // Copy: every handler below takes its own. Only a deny carries the reason.
     let mut run = move |act: Act| {
         if !can_respond {
@@ -349,7 +427,7 @@ pub(crate) fn PermissionCard(
                 let now = (*open.peek() != Some(picker)).then_some(picker);
                 open.set(now);
                 if now.is_some() {
-                    active.set(Spot::Scope(picker, default_of(picker)));
+                    go_to(Spot::Scope(picker, default_of(picker)));
                 }
             }
             Act::Scope(picker, index) => {
@@ -358,13 +436,7 @@ pub(crate) fn PermissionCard(
         }
     };
     let keys_choices = choices.clone();
-    let id = use_hook(|| format!("perm-{}", uuid_like()));
-    let active_id = match active() {
-        Spot::Row(i) => format!("{id}-row-{i}"),
-        Spot::Scope(Picker::Always, i) => format!("{id}-scope-{i}"),
-        Spot::Scope(Picker::Repository, i) => format!("{id}-repo-{i}"),
-        Spot::Scope(Picker::Automation, i) => format!("{id}-every-{i}"),
-    };
+    let active_id = active().element_id(&id.peek());
     rsx! {
         div {
             class: "perm-card",
@@ -373,7 +445,7 @@ pub(crate) fn PermissionCard(
             aria_label: "{card.title}",
             tabindex: "0",
             onmounted: move |_| {
-                document::eval(FOCUS_NEWEST);
+                document::eval(CARD_MOUNTED);
             },
             onkeydown: move |event| {
                 if !can_respond {
@@ -383,11 +455,11 @@ pub(crate) fn PermissionCard(
                 match event.key() {
                     Key::ArrowDown => {
                         event.prevent_default();
-                        active.set(step_spot(&all, active(), 1));
+                        go_to(step_spot(&all, active(), 1));
                     }
                     Key::ArrowUp => {
                         event.prevent_default();
-                        active.set(step_spot(&all, active(), -1));
+                        go_to(step_spot(&all, active(), -1));
                     }
                     Key::Enter => {
                         event.prevent_default();
@@ -403,7 +475,7 @@ pub(crate) fn PermissionCard(
                                 .iter()
                                 .position(|c| *c == picker.choice())
                                 .unwrap_or(0);
-                            active.set(Spot::Row(row));
+                            go_to(Spot::Row(row));
                         } else {
                             run(Act::Answer(PermissionChoice::Deny));
                         }
@@ -424,6 +496,9 @@ pub(crate) fn PermissionCard(
                 if !card.waiting_label.is_empty() {
                     span { class: "caption perm-waiting", role: "timer", "{card.waiting_label}" }
                 }
+            }
+            if !card.tool_name.is_empty() {
+                crate::chat::RawToolName { name: card.tool_name.clone() }
             }
             if !card.diff.is_empty() {
                 div { class: "perm-diff mono",
@@ -879,6 +954,7 @@ fn QuestionCard(
     let mut choose_key = choose.clone();
     let keys_flat = flat.clone();
     let id = use_hook(|| format!("ask-{}", uuid_like()));
+    let keys_id = id.clone();
     let (aq, ao) = active();
     let heading = match questions.as_slice() {
         [only] => only.question.clone(),
@@ -899,7 +975,7 @@ fn QuestionCard(
             onmounted: {
                 let script = PASTE_FILES.replace("__CARD__", &id);
                 move |_| {
-                    document::eval(FOCUS_NEWEST);
+                    document::eval(CARD_MOUNTED);
                     let mut paste = document::eval(&script);
                     spawn(async move {
                         while let Ok(message) = paste.recv::<serde_json::Value>().await {
@@ -925,6 +1001,7 @@ fn QuestionCard(
                         };
                         if let Some(spot) = keys_flat.get(next) {
                             active.set(*spot);
+                            show_choice(&format!("{keys_id}-{}-{}", spot.0, spot.1));
                         }
                     }
                     Key::Enter => {
@@ -1147,7 +1224,7 @@ const FOCUS_FIELD: &str = "const field = document.querySelector('#__CARD__ .cred
 
 /// A secret the agent waits for (plan 01a2c5bb), under any access mode. What is typed is in this
 /// component's `draft` alone: it goes out in one intent, and is gone with the card, which goes when the
-/// request is answered or the thread is left ([`DockedAsks`] keys it by request), and when the page
+/// request is answered or the thread is left ([`PendingAsks`] keys it by request), and when the page
 /// is hidden. A failed answer keeps it, so it can be sent again by hand.
 ///
 /// Enter on the card goes to the field and Enter there saves. Esc on the card declines; in the
@@ -1232,7 +1309,7 @@ fn SecretCard(
             onmounted: {
                 let id = id.clone();
                 move |_| {
-                    document::eval(FOCUS_NEWEST);
+                    document::eval(CARD_MOUNTED);
                     clear_when_hidden(&id, draft, cleared);
                 }
             },
@@ -1464,7 +1541,7 @@ mod tests {
             }
         }
         fn root() -> Element {
-            rsx! { DockedAsks { turn_id: "t", items: vec![item("a"), item("b")] } }
+            rsx! { PendingAsks { turn_id: "t", items: vec![item("a"), item("b")] } }
         }
         assert_ne!(ask_id(&item("a")), ask_id(&item("b")));
         let mut dom = VirtualDom::new(root);

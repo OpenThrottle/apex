@@ -57,6 +57,7 @@ mod folders;
 mod forge;
 mod former_methods;
 mod host_fs;
+mod issue_candidates;
 mod issues;
 mod item_runs;
 mod item_watch;
@@ -94,6 +95,7 @@ mod project_context;
 mod project_icons;
 mod publish;
 mod pull_request_agent;
+mod pull_request_files;
 mod pull_request_search;
 mod pull_requests;
 mod relay;
@@ -112,6 +114,7 @@ mod settings_file;
 mod settle_actions;
 mod shared_actions;
 mod sign_in;
+mod single_flight;
 mod skill_copies;
 mod skills;
 mod snooze_wake;
@@ -311,6 +314,9 @@ pub struct Config {
     pub attachment_sweep_every: Duration,
     /// How old an attachment no turn references gets before that cleanup deletes it.
     pub attachment_max_age: Duration,
+    /// The longest `storage.usage` walks folders to measure them, in all. Keep it well under the
+    /// 60 s a client waits for an answer.
+    pub storage_walk_time: Duration,
     /// Where plan runs create their worktrees.
     pub worktrees_root: PathBuf,
     /// `otd --worktrees` / `OTD_WORKTREES`, when given: it replaces the built-in worktree location
@@ -497,6 +503,7 @@ impl Default for Config {
             attachment_max_age: Duration::from_secs(
                 u64::from(ot_api::domain::ATTACHMENT_MAX_AGE_DAYS) * 24 * 60 * 60,
             ),
+            storage_walk_time: ot_chat::automation_worktrees::SIZE_WALK_TIME,
             worktrees_root: std::env::temp_dir().join("ot-worktrees"),
             worktrees_override: None,
             hooks: None,
@@ -616,10 +623,11 @@ pub struct Service {
     forge_probe: Arc<ot_loop::Probe>,
     /// Which issue tracker each repository's issues live in, and its adapter (OT plan 01a2344c).
     issues: Arc<ot_issues::TrackerRegistry>,
-    /// The pickers' label, user, milestone and type lists, kept five minutes per repository.
-    issue_candidates: Arc<issues::CandidateCache>,
+    /// The lists the issue pickers offer, kept per repository.
+    issue_candidates: Arc<issue_candidates::CandidateCache>,
     pull_requests: Arc<pull_requests::PullRequestCache>,
     pull_request_details: Arc<pull_requests::PullRequestDetailCache>,
+    pull_request_files: Arc<pull_request_files::PullRequestFilesCache>,
     /// Worktree cleanup (OT plan 4ae66d2c): the `worktree_reap` job's handler, and `worktrees.cleanup*`.
     /// The worktrees made while first messages are typed.
     prepared: PreparedWorktrees,
@@ -662,6 +670,8 @@ pub struct Service {
     host_state: Arc<host::HostState>,
     /// How the repositories watched for new issues and pull requests answer.
     item_watch: Arc<item_watch::ItemWatchState>,
+    /// The measurement and the Reclaim in progress (`storage.*`).
+    storage_state: Arc<storage::StorageState>,
     /// The updater's state (`updates.*`).
     updates: Arc<updates::UpdateRuntime>,
     /// The published themes and the machine's default (`themes.*`).
@@ -898,6 +908,7 @@ impl Service {
             issue_candidates: Arc::default(),
             pull_requests: Arc::default(),
             pull_request_details: Arc::default(),
+            pull_request_files: Arc::default(),
             reaper,
             prepared,
             secret_files,
@@ -935,6 +946,7 @@ impl Service {
             )),
             host_state: Arc::default(),
             item_watch: Arc::default(),
+            storage_state: Arc::default(),
             updates: Arc::default(),
             themes: Arc::new(themes::Themes::new(path)),
             agent_updates: Arc::default(),

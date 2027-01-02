@@ -16,7 +16,6 @@ use crate::chat::{LiveStatus, StatusStrip, Thread};
 use crate::common::{Icon, Wide, send};
 use crate::composer::Composer;
 use crate::goal::GoalStrip;
-use crate::request_card::DockedAsks;
 
 const ICON_CLOSE: &str = "M6 6l12 12M18 6L6 18";
 const ICON_COLLAPSE: &str = "M6 9l6 6 6-6";
@@ -74,9 +73,8 @@ pub fn Dock(dock: DockView, online: bool) -> Element {
                         StatusStrip { strip: thread.status_strip.clone() }
                     }
                     if let Some(turn) = thread.turns.last().filter(|t| t.is_running) {
-                        if dock.expanded {
-                            DockedAsks { turn_id: turn.id.clone(), items: turn.items.clone() }
-                        } else if turn.items.iter().any(|i| matches!(i, TurnItemView::PermissionPrompt { .. } | TurnItemView::QuestionPrompt { .. } | TurnItemView::SecretPrompt { .. })) {
+                        // Expanded, the cards are at the end of the thread above.
+                        if !dock.expanded && turn.items.iter().any(|i| matches!(i, TurnItemView::PermissionPrompt { .. } | TurnItemView::QuestionPrompt { .. } | TurnItemView::SecretPrompt { .. })) {
                             // Collapsed, the card is off screen: the strip says so and opens it.
                             button {
                                 class: "asks-strip asks-strip-button",

@@ -93,6 +93,16 @@ const PAGE_SCRIPT: &str = r#"
 })();
 "#;
 
+/// An open popover is in the page's top layer (`popover_place.rs`), over every `z-index`: a tip joins
+/// it there.
+const OVER_POPOVERS: &str = r"
+const tip = document.getElementById('ot-tip');
+if (tip && tip.showPopover && document.querySelector(':popover-open')) {
+  tip.setAttribute('popover', 'manual');
+  tip.showPopover();
+}
+";
+
 fn now_ms() -> u64 {
     static START: OnceLock<Instant> = OnceLock::new();
     u64::try_from(START.get_or_init(Instant::now).elapsed().as_millis()).unwrap_or(u64::MAX)
@@ -334,6 +344,7 @@ fn TipView(active: Active) -> Element {
             role: "tooltip",
             style,
             onmounted: move |event| async move {
+                document::eval(OVER_POPOVERS);
                 let Ok(rect) = event.data().get_client_rect().await else { return };
                 let mut size = document::eval("dioxus.send([window.innerWidth, window.innerHeight]);");
                 let Ok(window) = size.recv::<Vec<f64>>().await else { return };

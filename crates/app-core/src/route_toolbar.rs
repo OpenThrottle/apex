@@ -9,6 +9,7 @@
 
 use crate::Intent;
 use crate::common::Tone;
+use crate::run_layout::FactView;
 
 /// One linked ancestor in a breadcrumb.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -70,6 +71,29 @@ pub struct ToolbarStatView {
 pub struct ToolbarStatusView {
     pub label: String,
     pub tone: Tone,
+    /// What the status opens (a plan's run): it is then a button, in a toolbar of slim controls.
+    /// `None` draws the plain pill.
+    pub details: Option<ToolbarStatusDetailsView>,
+}
+
+/// The details behind a status button, shown in a popover, or on a phone in a bottom sheet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToolbarStatusDetailsView {
+    /// What the popover or sheet is called.
+    pub title: String,
+    pub facts: Vec<FactView>,
+    /// A link drawn beside the button where there is room (the pull request); it is one of the
+    /// facts too.
+    pub link: Option<ToolbarLinkView>,
+}
+
+/// A link in the title bar.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToolbarLinkView {
+    pub label: String,
+    /// What a screen reader hears: the label alone may be only a number.
+    pub name: String,
+    pub url: String,
 }
 
 /// One button, or one entry in a primary action's menu.

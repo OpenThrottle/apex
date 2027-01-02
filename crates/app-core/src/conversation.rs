@@ -95,6 +95,7 @@ use crate::session_commands::{
 };
 use crate::thread_chrome::{ThreadStatus, ThreadStatusView};
 use crate::toasts::Toast;
+use crate::tool_name::tool_label;
 use crate::usage_limit::{self, UsageLimitAction, UsageLimitView};
 
 /// How long before a stream that ended on its own is followed again.
@@ -604,6 +605,8 @@ pub enum TurnItemView {
     },
     PermissionDenied {
         tool: String,
+        /// The tool in words: "Register plan run (openthrottle)"; "Bash".
+        tool_label: String,
         message: String,
     },
     /// A notice from the daemon, not the agent: an MCP server left out of the turn, say.
@@ -686,6 +689,8 @@ pub enum TurnItemView {
         /// Stable: with `open`, what `Intent::ToggleResolvedCard` takes.
         id: String,
         tool: String,
+        /// The tool in words: "Register plan run (openthrottle)"; "Bash".
+        tool_label: String,
         summary: String,
         outcome: PermissionOutcome,
         /// The deny message the user gave.
@@ -770,6 +775,8 @@ pub enum TurnItemView {
         request_id: String,
         /// "Write the docs asks to use Bash", "… asks a question" or "… asks for a secret".
         label: String,
+        /// The tool's exact name, when `label` says it in words; else empty.
+        tool_name: String,
         /// The command, file or URL; or the (first) question.
         summary: String,
         is_question: bool,
@@ -3970,7 +3977,15 @@ impl ConversationScreen {
                     }
                     Some(id) if id == sent.chat.id => {
                         self.chat = Some(sent.chat);
-                        upsert_by_seq(&mut self.turns, sent.turn);
+                        // The thread may know this turn already, and later than the send's answer
+                        // has it: the plan dock shows a new chat as soon as the list names it. Back
+                        // at queued, the turn's requests could not be answered.
+                        let known = self.turns.iter().any(|t| {
+                            t.turn.id == sent.turn.id && t.turn.status != TurnStatus::Queued
+                        });
+                        if !known {
+                            upsert_by_seq(&mut self.turns, sent.turn);
+                        }
                         Vec::new()
                     }
                     Some(_) => Vec::new(),
@@ -4439,7 +4454,8 @@ impl ConversationScreen {
                 ..
             } => Phrase::Request {
                 text: format!(
-                    "{who} needs permission for {tool}: {}",
+                    "{who} needs permission for {}: {}",
+                    tool_label(&tool),
                     announce::line(&permission_summary(
                         &tool,
                         &input,
@@ -5222,6 +5238,7 @@ impl ConversationScreen {
                 }
                 Item::Denied { tool, message, .. } => items.push(TurnItemView::PermissionDenied {
                     tool: tool.clone(),
+                    tool_label: tool_label(tool),
                     message: message.clone(),
                 }),
                 Item::Warning { message, .. } => items.push(TurnItemView::Warning {
@@ -5270,7 +5287,14 @@ impl ConversationScreen {
                                         r.spec.matches(tool, input, blocked_path.as_deref())
                                     })
                                 })
-                                .map(ot_client::domain::ChatRule::subject);
+                                .map(|rule| {
+                                    // A rule on an MCP or custom tool starts with its raw name.
+                                    let subject = rule.subject();
+                                    subject.strip_prefix(tool.as_str()).map_or_else(
+                                        || subject.clone(),
+                                        |rest| format!("{}{rest}", tool_label(tool)),
+                                    )
+                                });
                             let automation = (outcome == PermissionOutcome::Allowed)
                                 .then(|| self.automation_grants.get(&(turn.id, request_id.clone())))
                                 .flatten()
@@ -5283,7 +5307,7 @@ impl ConversationScreen {
                                     ),
                                     None => resolved_line(
                                         outcome,
-                                        &summary,
+                                        &asked_line(tool, &summary),
                                         message.as_deref(),
                                         rule.as_deref(),
                                     ),
@@ -5292,6 +5316,7 @@ impl ConversationScreen {
                                 open: self.open_cards.contains(&id),
                                 id,
                                 tool: tool.clone(),
+                                tool_label: tool_label(tool),
                                 summary,
                                 outcome,
                                 message,
@@ -5484,10 +5509,15 @@ impl ConversationScreen {
                     child_turn_id: child_turn_id.to_string(),
                     request_id: request_id.clone(),
                     label: match tool {
-                        Some(tool) => format!("{child_title} asks to use {tool}"),
+                        Some(tool) => format!("{child_title} asks to use {}", tool_label(tool)),
                         None if *secret => format!("{child_title} asks for a secret"),
                         None => format!("{child_title} asks a question"),
                     },
+                    tool_name: tool
+                        .as_ref()
+                        .filter(|tool| tool_label(tool) != **tool)
+                        .cloned()
+                        .unwrap_or_default(),
                     summary: clip(summary.lines().next().unwrap_or_default(), SUMMARY_MAX),
                     is_question: tool.is_none(),
                     outcome: outcome.clone(),
@@ -6352,6 +6382,20 @@ fn tool_summary(category: ToolCategory, input: &Value) -> String {
         .or_else(any)
         .unwrap_or_default();
     clip(text.lines().next().unwrap_or_default(), SUMMARY_MAX)
+}
+
+/// What a settled card's line says was asked: the summary, which for a command, file or address says
+/// it all, after the tool's name for any other tool ("Register plan run (openthrottle) · {…}").
+fn asked_line(tool: &str, summary: &str) -> String {
+    if ToolCategory::of_tool(tool) != ToolCategory::Other {
+        return summary.to_owned();
+    }
+    let label = tool_label(tool);
+    if summary.is_empty() {
+        label
+    } else {
+        format!("{label} \u{b7} {summary}")
+    }
 }
 
 /// A settled permission card in one line, as the transcript keeps it: "Allowed once: cargo
@@ -9035,6 +9079,31 @@ pub(crate) mod tests {
         assert_eq!(v.title, "Fix the build");
         assert_eq!(v.turns.len(), 1);
         assert_eq!(v.chat_id, Some(created.id.to_string()));
+    }
+
+    #[test]
+    fn a_sends_late_answer_does_not_put_a_running_turn_back_to_queued() {
+        let chat = chat("c", 1, false);
+        let mut screen = online(&chat);
+        let running = turn(chat.id, 1, TurnStatus::Running, "go");
+        let mut queued = running.clone();
+        queued.status = TurnStatus::Queued;
+        let events = vec![requested(
+            1,
+            &running,
+            "r1",
+            "Bash",
+            json!({"command": "ls"}),
+        )];
+        open(&mut screen, page(vec![(running, events)], None, 1));
+        screen.update(Event::Sent {
+            sent: Box::new(ChatSent {
+                chat,
+                turn: queued,
+                queued: false,
+            }),
+        });
+        assert!(prompt_of(&view(&screen).turns[0].items[0]).3);
     }
 
     #[test]

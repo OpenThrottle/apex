@@ -1,5 +1,5 @@
-//! What the daemon's data takes on disk and the Reclaim that shrinks it (`storage.usage`,
-//! `storage.reclaim`, OT plan 01a2a1c2).
+//! What the daemon's data takes on disk and the Reclaim that shrinks it (`storage.summary`,
+//! `storage.usage`, `storage.reclaim`, OT plan 01a2a1c2).
 
 use serde::{Deserialize, Serialize};
 
@@ -27,12 +27,18 @@ pub struct StorageUsage {
     /// The cached checkouts new worktrees are cloned from (the `fast_clone` worktree setting).
     #[serde(default)]
     pub worktree_cache_bytes: u64,
+    /// The walk of the cached checkouts stopped early: they take at least `worktree_cache_bytes`.
+    #[serde(default)]
+    pub worktree_cache_capped: bool,
     /// `otd`'s own daily log files.
     #[serde(default)]
     pub log_bytes: u64,
     /// The captures `otd` saved by itself: the Browser pane's recordings.
     #[serde(default)]
     pub capture_bytes: u64,
+    /// The walk of the captures stopped early: they take at least `capture_bytes`.
+    #[serde(default)]
+    pub captures_capped: bool,
     /// How long logs and captures are kept; `None` from a daemon that has no such settings.
     #[serde(default)]
     pub retention: Option<StorageRetention>,
@@ -89,4 +95,25 @@ impl StorageReclaimed {
     pub fn freed(&self) -> u64 {
         self.bytes_before.saturating_sub(self.bytes_after)
     }
+}
+
+/// `storage.summary`: what can be said at once, without walking a folder.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageSummary {
+    /// The sizes that need no walk, and how long files are kept. Those of the worktrees, the clone
+    /// cache, the logs and the captures are 0 here: `storage.usage` measures them.
+    pub usage: StorageUsage,
+    /// The Reclaim this daemon is running, or how its last one ended; `None` when it ran none.
+    #[serde(default)]
+    pub reclaim: Option<StorageReclaimState>,
+}
+
+/// Where a Reclaim is. It goes on when the client that asked for it stops waiting.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "camelCase")]
+pub enum StorageReclaimState {
+    Running,
+    Done { result: StorageReclaimed },
+    Failed { message: String },
 }

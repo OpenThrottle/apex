@@ -104,6 +104,7 @@ fn LayersPopover(view: SettingInspectorView) -> Element {
         div {
             class: "popover ws-layers-popover",
             "data-place": "anchor",
+            "data-prefer": "bottom",
             role: "dialog",
             aria_label: "Where the value of {view.title} comes from",
             aria_busy: "{view.loading}",

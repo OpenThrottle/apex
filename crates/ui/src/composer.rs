@@ -1116,6 +1116,7 @@ pub fn Composer(
             if let Some(stashes) = &composer.stashes {
                 SearchPopover {
                     label: "Stashed drafts",
+                    above: true,
                     heading: "Stashed drafts",
                     placeholder: "Search stashes",
                     items: stashes
@@ -2254,20 +2255,30 @@ fn insert_trigger_at(trigger: char) {
 }
 
 /// The model picker the model chip opens (board 4 A): a search over every agent's models, the
-/// agent rail, the browsed agent's models with the recent ones first, the effort slider and "Use
-/// this for new threads". Its size is fixed; the rail and the list scroll on their own, and the
-/// search and the effort stay pinned. Its state is app-core's (`ComposerView::model_picker`).
+/// agents, the browsed agent's models with the recent ones first, the effort slider and "Use this for
+/// new threads". Its state is app-core's (`ComposerView::model_picker`).
+///
+/// Its place and its layout follow the room (`popover_place.rs`, plan General Feedback): the agents
+/// are a rail, a menu beside the search when there is little height, or a row of pills in a phone's
+/// sheet. All three are here and `app.css` shows one.
 #[component]
 fn ModelPopover(
     picker: ModelPickerView,
     /// Where a new thread's agent came from, when a default chose it.
     note: Option<String>,
 ) -> Element {
+    let searching = !picker.query.trim().is_empty();
+    let browsing = picker.agents.iter().find(|a| a.browsing);
+    let browsing_id = browsing.map(|a| a.id.clone()).unwrap_or_default();
+    let (ready, others): (Vec<_>, Vec<_>) = picker.agents.iter().cloned().partition(|a| a.set_up);
+    let needs_setup = picker.needs_setup().cloned();
     rsx! {
         div {
-            class: "popover model-popover",
-                    "data-place": "anchor",
-                    onmounted: move |_| crate::popover_place::place_anchored(),
+            class: if searching { "popover model-popover searching" } else { "popover model-popover" },
+            "data-place": "anchor",
+            "data-panel": "",
+            tabindex: "-1",
+            onmounted: move |_| crate::popover_place::open_panel(".model-popover"),
             role: "dialog",
             aria_label: "Agent, model and effort",
             onkeydown: move |event| {
@@ -2277,31 +2288,86 @@ fn ModelPopover(
                     send(Intent::CloseModelPicker);
                 }
             },
-            div { class: "model-search",
-                Icon { d: ICON_SEARCH }
-                input {
-                    r#type: "search",
-                    aria_label: "Search models",
-                    placeholder: "Search every agent's models",
-                    autofocus: true,
-                    value: "{picker.query}",
-                    oninput: move |event| send(Intent::SetModelPickerQuery { text: event.value() }),
+            div { class: "model-grip", aria_hidden: "true" }
+            div { class: "model-head",
+                div { class: "model-search",
+                    Icon { d: ICON_SEARCH }
+                    input {
+                        r#type: "search",
+                        aria_label: "Search models",
+                        placeholder: "Search every agent's models",
+                        value: "{picker.query}",
+                        oninput: move |event| send(Intent::SetModelPickerQuery { text: event.value() }),
+                    }
+                }
+                select {
+                    class: "select model-agent-menu",
+                    aria_label: "Agent",
+                    onchange: move |event| send(Intent::BrowseModelPickerAgent { driver: event.value() }),
+                    for agent in ready.iter() {
+                        option { key: "{agent.id}", value: "{agent.id}", selected: agent.id == browsing_id, "{agent.name}" }
+                    }
+                    if let Some(label) = &picker.not_set_up_label {
+                        optgroup { label: "{label}",
+                            for agent in others.iter() {
+                                option { key: "{agent.id}", value: "{agent.id}", selected: agent.id == browsing_id, "{agent.name}" }
+                            }
+                        }
+                    }
+                }
+            }
+            div { class: "model-pills", role: "group", aria_label: "Agents",
+                for agent in ready.iter().chain(others.iter()).cloned() {
+                    RailAgent { key: "{agent.id}", agent, pill: true }
                 }
             }
             div { class: "model-panes",
-                nav { class: "model-rail", aria_label: "Agents",
-                    for agent in picker.agents.iter().filter(|a| a.set_up).cloned() {
+                nav { class: "model-rail", aria_label: "Agents", "data-fade": "",
+                    for agent in ready.iter().cloned() {
                         RailAgent { key: "{agent.id}", agent }
                     }
                     if let Some(label) = &picker.not_set_up_label {
                         div { class: "model-rail-heading", "{label}" }
                     }
-                    for agent in picker.agents.iter().filter(|a| !a.set_up).cloned() {
+                    for agent in others.iter().cloned() {
                         RailAgent { key: "{agent.id}", agent }
                     }
                 }
-                div { class: "model-list-pane",
-                    div { class: "model-list", role: "listbox", aria_label: "Models",
+                if let Some(agent) = needs_setup {
+                    div { class: "model-list model-setup", role: "note",
+                        div { class: "model-setup-title", "{agent.name} is not set up" }
+                        if let Some(why) = &agent.note {
+                            div { class: "model-setup-why", "{why}" }
+                        }
+                        button {
+                            r#type: "button",
+                            class: "btn",
+                            "data-slot": "button",
+                            onclick: move |_| {
+                                send(Intent::CloseModelPicker);
+                                send(Intent::OpenSettingsPage { page: agent.setup_page() });
+                            },
+                            "Set up in Settings"
+                        }
+                    }
+                } else if let Some(empty) = &picker.empty_label {
+                    div { class: "model-list model-empty", role: "status",
+                        "{empty}"
+                        if searching {
+                            button {
+                                r#type: "button",
+                                class: "btn",
+                                "data-slot": "button",
+                                onclick: move |_| {
+                                    send(Intent::SetModelPickerQuery { text: String::new() });
+                                    document::eval("document.querySelector('.model-search input')?.focus();");
+                                },
+                                "Clear"
+                            }
+                        }
+                    }
+                } else {
+                    div { class: "model-list", role: "listbox", aria_label: "Models", "data-fade": "",
                         for group in picker.groups.iter() {
                             div { key: "{group.label}", class: "popover-group", role: "group", aria_label: "{group.label}",
                                 div { class: "popover-group-label", "{group.label}" }
@@ -2310,38 +2376,43 @@ fn ModelPopover(
                                 }
                             }
                         }
-                        if let Some(empty) = &picker.empty_label {
-                            div { class: "model-empty", "{empty}" }
-                        }
                     }
-                    div { class: "model-count", "{picker.count_label} · Scroll, or type to filter" }
                 }
             }
-            if let Some(effort) = picker.effort.clone() {
-                EffortSlider { effort }
-            }
-            if let Some(note) = &note {
-                div { class: "model-count agent-note", "{note}" }
-            }
-            label {
-                class: if picker.can_use_for_new_threads { "ot-check-row model-default" } else { "ot-check-row model-default disabled" },
-                "data-tip": "Start new threads on this agent, model and effort",
-                input {
-                    r#type: "checkbox",
-                    checked: picker.use_for_new_threads,
-                    disabled: !picker.can_use_for_new_threads,
-                    onchange: move |event| send(Intent::SetUseForNewThreads { on: event.checked() }),
+            div { class: "model-foot",
+                if let Some(effort) = picker.effort.clone() {
+                    EffortSlider { effort }
+                } else {
+                    FixedEffort {}
                 }
-                "Use this for new threads"
+                if let Some(note) = &note {
+                    div { class: "agent-note", "{note}" }
+                }
+                label {
+                    class: if picker.can_use_for_new_threads { "ot-check-row model-default" } else { "ot-check-row model-default disabled" },
+                    "data-tip": "Start new threads on this agent, model and effort",
+                    input {
+                        r#type: "checkbox",
+                        checked: picker.use_for_new_threads,
+                        disabled: !picker.can_use_for_new_threads,
+                        onchange: move |event| send(Intent::SetUseForNewThreads { on: event.checked() }),
+                    }
+                    "Use this for new threads"
+                }
             }
         }
     }
 }
 
-/// An agent on the rail: shows its models. One not set up is muted and says why.
+/// An agent on the rail, or a pill of the sheet: shows its models. One not set up is muted, and
+/// shows why.
 #[component]
-fn RailAgent(agent: ModelPickerAgentView) -> Element {
-    let mut class = "model-rail-agent".to_owned();
+fn RailAgent(agent: ModelPickerAgentView, #[props(default)] pill: bool) -> Element {
+    let mut class = if pill {
+        "model-pill".to_owned()
+    } else {
+        "model-rail-agent".to_owned()
+    };
     if agent.browsing {
         class.push_str(" browsing");
     }
@@ -2351,15 +2422,32 @@ fn RailAgent(agent: ModelPickerAgentView) -> Element {
     let driver = agent.id.clone();
     rsx! {
         button {
+            r#type: "button",
             class: "{class}",
             aria_pressed: agent.browsing,
             aria_current: if agent.selected { "true" } else { "false" },
             "data-tip": agent.note.clone().unwrap_or_else(|| agent.name.clone()),
             onclick: move |_| send(Intent::BrowseModelPickerAgent { driver: driver.clone() }),
             span { class: "model-rail-name", "{agent.name}" }
-            if agent.selected {
+            if agent.selected && !pill {
                 span { class: "model-rail-dot", aria_hidden: "true" }
             }
+        }
+    }
+}
+
+/// The effort's row for a model that takes none: the slider's height, dimmed.
+#[component]
+fn FixedEffort() -> Element {
+    rsx! {
+        div { class: "effort-row fixed",
+            div { class: "effort-head",
+                span { class: "bar-label", "Effort: fixed" }
+            }
+            div { class: "effort-slider disabled", aria_hidden: "true",
+                div { class: "effort-track" }
+            }
+            div { class: "effort-labels", aria_hidden: "true" }
         }
     }
 }

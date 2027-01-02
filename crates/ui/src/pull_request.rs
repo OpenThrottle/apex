@@ -8,9 +8,10 @@ use dioxus::prelude::*;
 use ot_app_core::{
     ChangesInput, Intent, PullRequestCheckView, PullRequestChecksView, PullRequestCiView,
     PullRequestCommentView, PullRequestConversationView, PullRequestDetailView,
-    PullRequestFilesView, PullRequestGuideView, PullRequestInput, PullRequestMergeView,
-    PullRequestOverviewView, PullRequestReviewBarView, PullRequestStackView, PullRequestTab,
-    PullRequestThreadItemView, Tone,
+    PullRequestDiffMissingView, PullRequestFileNoteView, PullRequestFilesView,
+    PullRequestGuideView, PullRequestInput, PullRequestMergeChoiceView, PullRequestMergeView,
+    PullRequestMoreFilesView, PullRequestOverviewView, PullRequestPhase, PullRequestReviewBarView,
+    PullRequestStackView, PullRequestTab, PullRequestThreadItemView, Tone,
 };
 
 use crate::changes::{DiffOptionsMenu, DraftActions, PullRequestReview, palette_name};
@@ -29,8 +30,18 @@ pub fn PullRequestScreen(view: PullRequestDetailView) -> Element {
     let forge = view.open_on_forge.clone();
     let work_on = view.work_on.clone();
     let tab = view.tab;
+    let phase = view.phase;
+    let status = match (view.loading, phase) {
+        (true, PullRequestPhase::Loaded) => {
+            format!("Refreshing pull request {}", view.number_label)
+        }
+        (true, _) => format!("Loading pull request {}", view.number_label),
+        (false, _) => String::new(),
+    };
     rsx! {
-        div { class: "issues pr-page",
+        div { class: "issues pr-page", "data-phase": phase_name(phase),
+            // Always here, so a screen reader hears its text change.
+            span { class: "visually-hidden", role: "status", "{status}" }
             div { class: "pr-head",
                 div { class: "pr-title-row",
                     if !view.state_label.is_empty() {
@@ -39,22 +50,33 @@ pub fn PullRequestScreen(view: PullRequestDetailView) -> Element {
                     if view.draft {
                         span { class: "pr-draft", "Draft" }
                     }
+                    if phase == PullRequestPhase::Loading {
+                        span { class: "pr-state", Bar { width: 3 } }
+                    }
                     h1 { class: "pr-title",
                         span { class: "pr-number", "{view.number_label}" }
-                        " {view.title}"
+                        if phase == PullRequestPhase::Loading {
+                            " "
+                            Bar { width: 20 }
+                        } else {
+                            " {view.title}"
+                        }
                     }
-                    span { class: "spacer" }
-                    if view.loading {
-                        span { class: "spinner", role: "status", aria_label: "Loading" }
-                    }
+                    div { class: "pr-title-actions",
                     button {
                         r#type: "button",
                         class: "btn toolbar-btn icon",
                         "data-slot": "button",
                         aria_label: "Refresh pull request",
+                        aria_busy: "{view.loading}",
                         "data-tip": "Refresh pull request",
                         onclick: |_| input(PullRequestInput::Refresh),
-                        Icon { d: ICON_REFRESH }
+                        // In the icon's place, so no button moves when a refresh starts or ends.
+                        if view.loading {
+                            span { class: "conn-spinner", aria_hidden: "true" }
+                        } else {
+                            Icon { d: ICON_REFRESH }
+                        }
                     }
                     {
                         let guide = view.files.guide.clone();
@@ -122,6 +144,17 @@ pub fn PullRequestScreen(view: PullRequestDetailView) -> Element {
                             onclick: move |_| send(open.clone()),
                             "Open on the forge"
                         }
+                    } else if phase == PullRequestPhase::Loading {
+                        // Its address is not known yet: the button keeps its place.
+                        button {
+                            r#type: "button",
+                            class: "btn toolbar-btn",
+                            "data-slot": "button",
+                            disabled: true,
+                            "data-tip": "The pull request has not loaded yet",
+                            "Open on the forge"
+                        }
+                    }
                     }
                 }
                 div { class: "pr-meta caption",
@@ -129,10 +162,14 @@ pub fn PullRequestScreen(view: PullRequestDetailView) -> Element {
                         span { "{view.repository}" }
                     }
                     if let Some(branches) = &view.branches {
-                        span { class: "mono", "{branches}" }
+                        span { class: "mono pr-branches", "{branches}" }
                     }
                     if let Some(byline) = &view.byline {
                         span { "{byline}" }
+                    }
+                    if phase == PullRequestPhase::Loading {
+                        span { class: "mono pr-branches", Bar { width: 12 } }
+                        Bar { width: 14 }
                     }
                     if let Some(fetched) = &view.fetched_label {
                         span { class: "pr-fetched", role: "status", "{fetched}" }
@@ -177,18 +214,30 @@ pub fn PullRequestScreen(view: PullRequestDetailView) -> Element {
                     },
                 }
             }
-            if let Some(error) = &view.error {
+            if let (Some(error), true) = (&view.error, phase != PullRequestPhase::Failed) {
                 div { class: "issues-notice", Banner { text: error.clone(), tone: Tone::Danger } }
             }
-            match tab {
-                PullRequestTab::Overview => rsx! {
+            match (phase, tab) {
+                (PullRequestPhase::Failed, _) => rsx! {
+                    Failed { error: view.error.clone().unwrap_or_default(), offline: view.offline }
+                },
+                (PullRequestPhase::Loading, PullRequestTab::Files) => rsx! {
+                    div { class: "task-changes pr-files",
+                        GuidePanel { guide: view.files.guide.clone() }
+                        LoadingBody { tab }
+                    }
+                },
+                (PullRequestPhase::Loading, _) => rsx! { LoadingBody { tab } },
+                (_, PullRequestTab::Overview) => rsx! {
                     Overview { overview: view.overview.clone(), runs: view.automation_runs.clone() }
                 },
-                PullRequestTab::Conversation => rsx! { Conversation { conversation: view.conversation.clone() } },
-                PullRequestTab::Checks => rsx! { Checks { checks: view.checks.clone() } },
-                PullRequestTab::Commits => rsx! {
+                (_, PullRequestTab::Conversation) => rsx! { Conversation { conversation: view.conversation.clone() } },
+                (_, PullRequestTab::Checks) => rsx! { Checks { checks: view.checks.clone() } },
+                (_, PullRequestTab::Commits) => rsx! {
                     div { class: "pr-body",
-                        if view.commits.is_empty() && !view.loading {
+                        if let Some(note) = &view.commits_note {
+                            p { class: "caption", "{note}" }
+                        } else if view.commits.is_empty() {
                             div { class: "empty", "This pull request has no commits." }
                         }
                         ul { class: "pr-list", aria_label: "Commits",
@@ -204,7 +253,193 @@ pub fn PullRequestScreen(view: PullRequestDetailView) -> Element {
                         }
                     }
                 },
-                PullRequestTab::Files => rsx! { Files { files: view.files.clone() } },
+                (_, PullRequestTab::Files) => rsx! { Files { files: view.files.clone() } },
+            }
+        }
+    }
+}
+
+const fn phase_name(phase: PullRequestPhase) -> &'static str {
+    match phase {
+        PullRequestPhase::Loading => "loading",
+        PullRequestPhase::Loaded => "loaded",
+        PullRequestPhase::Failed => "failed",
+    }
+}
+
+/// A bar where a line of text will be, `width` em wide and as tall as the line.
+#[component]
+fn Bar(width: u32) -> Element {
+    rsx! { span { class: "pr-bar", aria_hidden: "true", style: "width: {width}em", "\u{a0}" } }
+}
+
+/// The page when nothing is known and nothing is on its way. Offline, trying again is no use: the
+/// page is read by itself once the daemon is back.
+#[component]
+fn Failed(error: String, offline: bool) -> Element {
+    rsx! {
+        div { class: "pr-body",
+            div { class: "empty pr-failed", role: "alert",
+                if !offline {
+                    strong { "Could not load this pull request" }
+                }
+                span { class: "pr-failed-why", "{error}" }
+                if !offline {
+                    button {
+                        r#type: "button",
+                        class: "btn primary toolbar-btn",
+                        "data-slot": "button",
+                        "data-action": "pr-try-again",
+                        onclick: |_| input(PullRequestInput::Refresh),
+                        "Try again"
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// What stands in for a tab until the pull request is known, laid out as the tab will be. A screen
+/// reader gets the page's status line instead.
+#[component]
+fn LoadingBody(tab: PullRequestTab) -> Element {
+    match tab {
+        PullRequestTab::Overview => rsx! {
+            div { class: "pr-body pr-overview", aria_hidden: "true",
+                section { class: "pr-section",
+                    h2 { class: "pr-heading", "Description" }
+                    for (n, width) in [38, 44, 31, 41, 24].into_iter().enumerate() {
+                        Bar { key: "{n}", width }
+                    }
+                }
+                aside { class: "pr-side",
+                    // Most pull requests opened here are open, and those have the merge control.
+                    section { class: "pr-section",
+                        h2 { class: "pr-heading", "Merge" }
+                        Bar { width: 10 }
+                        div { class: "pr-comment", Bar { width: 15 } }
+                        div { class: "pr-comment",
+                            for (n, width) in [17, 12, 19, 14].into_iter().enumerate() {
+                                Bar { key: "{n}", width }
+                            }
+                        }
+                        Bar { width: 9 }
+                    }
+                    section { class: "pr-section",
+                        h2 { class: "pr-heading", "Status" }
+                        for (n, (label, value)) in [(5, 14), (6, 5), (4, 11), (4, 5)].into_iter().enumerate() {
+                            div { key: "{n}", class: "pr-fact",
+                                Bar { width: label }
+                                Bar { width: value }
+                            }
+                        }
+                    }
+                    section { class: "pr-section",
+                        h2 { class: "pr-heading", "Reviewers" }
+                        div { class: "pr-fact",
+                            Bar { width: 6 }
+                            Bar { width: 5 }
+                        }
+                    }
+                    section { class: "pr-section",
+                        h2 { class: "pr-heading", "Labels" }
+                        div { class: "pr-labels",
+                            Bar { width: 4 }
+                            Bar { width: 6 }
+                        }
+                    }
+                }
+            }
+        },
+        PullRequestTab::Conversation => rsx! {
+            div { class: "pr-body", aria_hidden: "true",
+                for (heading, widths) in [("Comments", [32, 24]), ("Review threads", [28, 36])] {
+                    section { key: "{heading}", class: "pr-section",
+                        h2 { class: "pr-heading", "{heading}" }
+                        for (n, width) in widths.into_iter().enumerate() {
+                            div { key: "{n}", class: "pr-comment",
+                                Bar { width: 8 }
+                                Bar { width }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        PullRequestTab::Checks | PullRequestTab::Commits => rsx! {
+            div { class: "pr-body", aria_hidden: "true",
+                ul { class: "pr-list",
+                    for (n, width) in [22, 30, 18, 26, 20].into_iter().enumerate() {
+                        li { key: "{n}", class: "pr-item",
+                            Bar { width: 4 }
+                            Bar { width }
+                        }
+                    }
+                }
+            }
+        },
+        PullRequestTab::Files => rsx! {
+            div { class: "review-panes", aria_hidden: "true",
+                div { class: "review-files",
+                    div { class: "review-files-list",
+                        for (n, width) in [9, 12, 10, 13, 8].into_iter().enumerate() {
+                            Bar { key: "{n}", width }
+                        }
+                    }
+                }
+                div { class: "pr-body",
+                    for (n, width) in [26, 34, 20, 38, 30, 24, 33].into_iter().enumerate() {
+                        Bar { key: "{n}", width }
+                    }
+                }
+            }
+        },
+    }
+}
+
+/// The merge methods, one chosen: a radio group, so Tab stops once and the arrow keys choose.
+#[component]
+fn MergeMethods(choices: Vec<PullRequestMergeChoiceView>) -> Element {
+    let ids: Vec<String> = choices.iter().map(|c| c.id.clone()).collect();
+    let current = choices.iter().position(|c| c.selected).unwrap_or(0);
+    rsx! {
+        div {
+            class: "segmented pr-merge-methods",
+            role: "radiogroup",
+            aria_label: "Merge method",
+            onkeydown: move |event| {
+                let next = match event.key() {
+                    Key::ArrowRight | Key::ArrowDown => current + 1,
+                    Key::ArrowLeft | Key::ArrowUp => current + ids.len().saturating_sub(1),
+                    _ => return,
+                };
+                event.prevent_default();
+                let next = next % ids.len().max(1);
+                if let Some(id) = ids.get(next) {
+                    input(PullRequestInput::SetMergeMethod { id: id.clone() });
+                    document::eval(
+                        &format!(
+                            "requestAnimationFrame(() => document.querySelectorAll('.pr-merge-methods > .seg')[{next}]?.focus());",
+                        ),
+                    );
+                }
+            },
+            for (index , choice) in choices.iter().enumerate() {
+                {
+                    let id = choice.id.clone();
+                    rsx! {
+                        button {
+                            key: "{choice.id}",
+                            r#type: "button",
+                            class: if choice.selected { "seg selected" } else { "seg" },
+                            role: "radio",
+                            aria_checked: "{choice.selected}",
+                            tabindex: if index == current { "0" } else { "-1" },
+                            onclick: move |_| input(PullRequestInput::SetMergeMethod { id: id.clone() }),
+                            "{choice.label}"
+                        }
+                    }
+                }
             }
         }
     }
@@ -216,25 +451,10 @@ fn Merge(merge: PullRequestMergeView) -> Element {
     rsx! {
         section { class: "pr-section pr-merge", aria_label: "Merge",
             h2 { class: "pr-heading", "Merge" }
-            div { class: "pr-review-kinds", role: "radiogroup", aria_label: "Merge method",
-                for choice in merge.choices.iter() {
-                    {
-                        let id = choice.id.clone();
-                        rsx! {
-                            button {
-                                key: "{choice.id}",
-                                r#type: "button",
-                                role: "radio",
-                                aria_checked: "{choice.selected}",
-                                class: if choice.selected { "btn toolbar-btn selected" } else { "btn toolbar-btn" },
-                                "data-slot": "button",
-                                onclick: move |_| input(PullRequestInput::SetMergeMethod { id: id.clone() }),
-                                "{choice.label}"
-                            }
-                        }
-                    }
-                }
+            if let Some(caution) = &merge.caution {
+                p { class: "pr-merge-caution", role: "note", "{caution}" }
             }
+            MergeMethods { choices: merge.choices.clone() }
             if let Some(note) = &merge.methods_note {
                 p { class: "caption", "{note}" }
             }
@@ -407,7 +627,9 @@ fn Overview(
                 }
                 section { class: "pr-section", aria_label: "Reviewers",
                     h2 { class: "pr-heading", "Reviewers" }
-                    if overview.reviewers.is_empty() {
+                    if let Some(note) = &overview.reviewers_note {
+                        p { class: "caption", "{note}" }
+                    } else if overview.reviewers.is_empty() {
                         p { class: "caption", "No reviewers yet." }
                     }
                     for reviewer in overview.reviewers.iter() {
@@ -455,7 +677,9 @@ fn Conversation(conversation: PullRequestConversationView) -> Element {
         div { class: "pr-body",
             section { class: "pr-section", aria_label: "Comments",
                 h2 { class: "pr-heading", "Comments" }
-                if conversation.comments.is_empty() {
+                if let Some(note) = &conversation.comments_note {
+                    p { class: "caption", "{note}" }
+                } else if conversation.comments.is_empty() {
                     p { class: "caption", "No comments yet." }
                 }
                 for comment in conversation.comments.iter() {
@@ -748,6 +972,88 @@ fn Check(check: PullRequestCheckView) -> Element {
     }
 }
 
+/// Why there is no diff, with Try again. The button keeps its place while it asks.
+#[component]
+fn DiffMissing(missing: PullRequestDiffMissingView) -> Element {
+    rsx! {
+        div { class: "empty pr-failed pr-diff-missing", role: "status",
+            strong { "The diff could not be loaded" }
+            span { class: "pr-failed-why", "{missing.reason}." }
+            button {
+                r#type: "button",
+                class: "btn primary toolbar-btn",
+                "data-slot": "button",
+                "data-action": "pr-try-again",
+                disabled: !missing.can_retry,
+                onclick: |_| input(PullRequestInput::Refresh),
+                if missing.retrying {
+                    "Trying again…"
+                } else {
+                    "Try again"
+                }
+            }
+        }
+    }
+}
+
+/// The row under the last file: how many are loaded of how many, and the button for the next page.
+/// It stays pressable to the keyboard while it loads, so the focus is not lost on it.
+#[component]
+fn MoreFiles(more: PullRequestMoreFilesView) -> Element {
+    rsx! {
+        div { class: "review-more",
+            span { class: "caption", role: "status", "{more.count_label}" }
+            if let Some(error) = &more.error {
+                span { class: "review-more-error", role: "alert", "{error}." }
+            }
+            if let Some(note) = &more.note {
+                span { class: "caption", "{note}" }
+            }
+            if let Some(label) = &more.button_label {
+                button {
+                    r#type: "button",
+                    class: "btn toolbar-btn",
+                    "data-slot": "button",
+                    "data-action": "pr-load-more",
+                    aria_busy: "{more.loading}",
+                    aria_disabled: "{!more.can_load}",
+                    onclick: |_| input(PullRequestInput::LoadMoreFiles),
+                    "{label}"
+                }
+            }
+            if let Some(open) = more.open.clone() {
+                button {
+                    r#type: "button",
+                    class: "btn toolbar-btn",
+                    "data-slot": "button",
+                    onclick: move |_| send(open.clone()),
+                    "See all files on the forge"
+                }
+            }
+        }
+    }
+}
+
+/// Why the forge gave no diff of a file, with the way to it there.
+#[component]
+fn FileNote(note: PullRequestFileNoteView) -> Element {
+    rsx! {
+        div { class: "review-diff-note review-file-note",
+            span { "{note.text}" }
+            if let Some(open) = note.open.clone() {
+                button {
+                    r#type: "button",
+                    class: "btn toolbar-btn",
+                    "data-slot": "button",
+                    "data-action": "pr-file-on-forge",
+                    onclick: move |_| send(open.clone()),
+                    "Open on the forge"
+                }
+            }
+        }
+    }
+}
+
 /// The Files tab: the Changes view's own diff panes and options menu.
 #[component]
 fn Files(files: PullRequestFilesView) -> Element {
@@ -770,6 +1076,18 @@ fn Files(files: PullRequestFilesView) -> Element {
             );
         }
     }));
+    if files.loading {
+        return rsx! {
+            div { class: "task-changes pr-files",
+                span { class: "visually-hidden", role: "status", "Loading the files" }
+                GuidePanel { guide: files.guide.clone() }
+                if let Some(bar) = files.bar.clone() {
+                    ReviewBar { bar }
+                }
+                LoadingBody { tab: PullRequestTab::Files }
+            }
+        };
+    }
     let Some(review) = files.review.clone() else {
         return rsx! {
             div { class: "pr-body",
@@ -777,24 +1095,46 @@ fn Files(files: PullRequestFilesView) -> Element {
                 if let Some(bar) = files.bar.clone() {
                     ReviewBar { bar }
                 }
-                div { class: "empty", "{files.message.clone().unwrap_or_default()}" }
+                if let Some(missing) = files.diff_missing.clone() {
+                    DiffMissing { missing }
+                }
+                if let Some(message) = &files.message {
+                    div { class: "empty", "{message}" }
+                }
             }
         };
     };
     let options = review.options;
+    let instead = match (files.diff_missing.clone(), files.waiting.clone()) {
+        (Some(missing), _) => Some(rsx! { DiffMissing { missing } }),
+        (None, Some(waiting)) => Some(rsx! {
+            div { class: "empty pr-diff-missing", role: "status", "{waiting}" }
+        }),
+        (None, None) => None,
+    };
     rsx! {
         div {
             class: "task-changes pr-files",
             "data-diff-palette": palette_name(options.palette),
-            div { class: "task-changes-bar",
-                span { class: "spacer" }
-                DiffOptionsMenu { options }
+            if files.diff_missing.is_none() {
+                div { class: "task-changes-bar",
+                    span { class: "spacer" }
+                    DiffOptionsMenu { options }
+                }
             }
             GuidePanel { guide: files.guide.clone() }
             if let Some(bar) = files.bar.clone() {
                 ReviewBar { bar }
             }
-            PullRequestReview { review, on, drafts }
+            PullRequestReview {
+                review,
+                on,
+                drafts,
+                instead,
+                notice: files.notice.clone(),
+                more: files.more.clone().map(|more| rsx! { MoreFiles { more } }),
+                note: files.file_note.clone().map(|note| rsx! { FileNote { note } }),
+            }
         }
     }
 }
@@ -812,7 +1152,7 @@ fn GuidePanel(guide: PullRequestGuideView) -> Element {
             div { class: "pr-guide-row",
                 span { class: "pr-guide-title", "Review guide" }
                 if guide.writing {
-                    span { class: "spinner", role: "status", aria_label: "Writing the guide" }
+                    span { class: "conn-spinner", role: "status", aria_label: "Writing the guide" }
                 }
                 if started {
                     span { class: "caption", "{guide.status}" }

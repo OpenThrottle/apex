@@ -255,6 +255,12 @@ top-level `tests/*.rs` file: each of those is its own test binary (`cargo xtask 
   list: a source per GitHub host or other repository, each one's place in the cursor (otd keeps no session),
   at most 4 forge requests at once, one retry when a forge did not answer, pages kept 30 s. Every listing of
   a repository's pull requests goes through its `read_page`.
+  Linear refuses a query that scores over 10,000, and an unset page size counts as 50 times what is in it: name `first`
+  on every connection (`every_read_stays_under_linears_complexity_limit` scores them).
+  What the pickers offer is kept by otd (`crates/service/src/issue_candidates.rs`): people for a day, in the database too, and
+  answered at once when older; the other lists for five minutes. A failed read never replaces a list, and
+  `TrackerRegistry::identity` keeps one tracker's or team's people from showing for another: a new setting that decides
+  the tracker belongs in it.
   `changed_since` lists every open issue opened or changed since a moment, to the last page, for the
   automations that start on new issues; `signed_in_user` is the account in the form of
   `IssueSummary::opened_by`: compare the two by `id`, never by name, which anyone may take.

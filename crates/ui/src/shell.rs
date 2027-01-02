@@ -921,8 +921,37 @@ fn Header(
     } else {
         Control::ShowSessionDetails
     };
+    // A plan's run: its status is a button, in a bar of slim controls.
+    crate::run_status::use_run_details();
+    let status_details = toolbar
+        .as_ref()
+        .and_then(|t| t.status.as_ref())
+        .and_then(|status| status.details.clone());
+    // What a phone has no room for beside it, in the more menu instead.
+    let phone_more = if status_details.is_some() {
+        let mut more = vec![
+            ToolbarActionView::new(
+                if terminal_open {
+                    "Hide terminal"
+                } else {
+                    "Show terminal"
+                },
+                Intent::ToggleTerminalPanel,
+            ),
+            ToolbarActionView::new("Refresh", Intent::Refresh),
+        ];
+        if can_go_forward {
+            more.push(ToolbarActionView::new("Forward", Intent::HistoryForward));
+        }
+        more
+    } else {
+        Vec::new()
+    };
+    let slim = status_details.is_some();
     rsx! {
-        header { class: "header", "data-slot": "header",
+        header {
+            class: if slim { "header slim" } else { "header" },
+            "data-slot": "header",
             Tooltip { tip: control_tip(sidebar),
                 button {
                     class: "icon-btn sidebar-toggle",
@@ -953,7 +982,7 @@ fn Header(
                 }
             }
             if let Some(toolbar) = toolbar {
-                RouteToolbar { toolbar, title, extra: toolbar_extra }
+                RouteToolbar { toolbar, title, extra: toolbar_extra, phone_more }
             } else {
                 h1 { class: "title", "{title}" }
             }
@@ -1025,6 +1054,9 @@ fn Header(
                 crate::window_tabs::PaneActions { id, maximized: pane_maximized }
             }
         }
+        if let Some(details) = status_details {
+            crate::run_status::StatusSheet { details }
+        }
     }
 }
 
@@ -1050,7 +1082,13 @@ fn ThreadFindButton(shown: bool) -> Element {
 /// secondary actions and the primary action, which may be split into an action and a menu. Every
 /// click sends the [`Intent`] the view carries.
 #[component]
-fn RouteToolbar(toolbar: RouteToolbarView, title: String, extra: Option<Element>) -> Element {
+fn RouteToolbar(
+    toolbar: RouteToolbarView,
+    title: String,
+    extra: Option<Element>,
+    /// The header's own buttons that a phone shows in the more menu (a plan's run).
+    phone_more: Vec<ToolbarActionView>,
+) -> Element {
     rsx! {
         if let Some(crumbs) = &toolbar.breadcrumb {
             nav { class: "breadcrumb", aria_label: "Breadcrumb",
@@ -1078,7 +1116,11 @@ fn RouteToolbar(toolbar: RouteToolbarView, title: String, extra: Option<Element>
             h1 { class: "title", "{title}" }
         }
         if let Some(status) = &toolbar.status {
-            Pill { label: status.label.clone(), tone: status.tone }
+            if let Some(details) = status.details.clone() {
+                crate::run_status::StatusButton { status: status.clone(), details }
+            } else {
+                Pill { label: status.label.clone(), tone: status.tone }
+            }
         }
         if let Some(stepper) = toolbar.stepper.clone() {
             Stepper { stepper }
@@ -1116,6 +1158,7 @@ fn RouteToolbar(toolbar: RouteToolbarView, title: String, extra: Option<Element>
             MoreMenu {
                 folded: toolbar.secondary.clone(),
                 entries: toolbar.more.clone(),
+                phone: phone_more,
             }
         }
         if let Some(primary) = toolbar.primary {
@@ -1190,16 +1233,30 @@ fn ChoiceMenu(menu: ToolbarMenuView) -> Element {
 /// disabled reason as the tooltip. It closes on Escape, on a click outside and after a pick.
 /// `folded` are the secondary actions after the first: they lead the menu only while the toolbar
 /// is too narrow to show them as buttons, and with no `entries` the button shows only then.
+/// `phone` are last, and only on a phone.
 #[component]
-fn MoreMenu(folded: Vec<ToolbarActionView>, entries: Vec<ToolbarActionView>) -> Element {
+fn MoreMenu(
+    folded: Vec<ToolbarActionView>,
+    entries: Vec<ToolbarActionView>,
+    phone: Vec<ToolbarActionView>,
+) -> Element {
     let mut open = use_signal(|| false);
     // With one folded action and no menu entries, the button has nothing to show until the
     // tighter tier folds that first action too.
     let tight_only = entries.is_empty() && folded.len() <= 1;
     let rows = folded
         .into_iter()
-        .map(|entry| (true, entry))
-        .chain(entries.iter().cloned().map(|entry| (false, entry)))
+        .enumerate()
+        .map(|(at, entry)| {
+            let class = if at == 0 {
+                "fold-entry fold-entry-first"
+            } else {
+                "fold-entry"
+            };
+            (class, entry)
+        })
+        .chain(entries.iter().cloned().map(|entry| ("", entry)))
+        .chain(phone.into_iter().map(|entry| ("phone-entry", entry)))
         .collect::<Vec<_>>();
     rsx! {
         div {
@@ -1228,10 +1285,10 @@ fn MoreMenu(folded: Vec<ToolbarActionView>, entries: Vec<ToolbarActionView>) -> 
             if open() {
                 div { class: "menu-backdrop", onclick: move |_| open.set(false) }
                 div { class: "menu split-menu", role: "menu",
-                    for (at , (fold , entry)) in rows.iter().enumerate() {
+                    for (at , (class , entry)) in rows.iter().enumerate() {
                         button {
                             key: "{at}",
-                            class: if *fold && at == 0 { "fold-entry fold-entry-first" } else if *fold { "fold-entry" } else { "" },
+                            class: "{class}",
                             role: "menuitem",
                             disabled: !entry.enabled(),
                             "data-tip": entry.disabled_reason.clone().unwrap_or_default(),

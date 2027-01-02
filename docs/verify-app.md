@@ -19,6 +19,13 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
   script starts it): its card with Always allow in this repository, the scopes that row opens
   (`permissionrow:3`), the rule saved (`permissionkey:5`), the agent's second request answered by
   it, and the rule listed with Revoke in Settings › Permissions.
+- `ask-scroll`: a permission card and a question taller than the window (`send:scripted-ask-tall` asks 10 s and 20 s after it,
+  `send:scripted-ask-tall <NAME>` for a secret instead) in one scroll with the thread: one arriving while the user reads further up,
+  one at the bottom, then keys on a card out of view, Show request and typed text kept. Its steps are
+  `askcard:<scroll=<px>|still|shown|away|whole|open|show|focused|up|down|enter|type=<text>|typed=<text>>`, explained in
+  `crates/app-core/src/script.rs`; `still`, `shown`, `away`, `whole`, `focused` and `typed` fail when it is not so.
+- `ask-scroll-dock`, `ask-scroll-review`, `ask-scroll-phone`: the same cards in the plan chat's dock on a task's page, beside a thread's
+  changes, and, with a secret's card, in a paired client at phone width.
 - `unanswered-request`: a scripted thread's permission request (`{unansweredchat}`) and another's question
   (`{unansweredquestion}`), closed in the sandbox's database as an automation run's are when nobody answers: the line each leaves.
 - `secret-request`: a thread whose agent asks for four secrets (`{secretaskchat}` starts it; it calls the turn's own
@@ -66,11 +73,18 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
   (`{stepschat}` starts it) under each activity choice (`activity:<show-all|hide-successful|hide-all|zen>`):
   the header's View menu (`viewmenu`, `viewmenuitem:<n>`), Hide successful with its hidden-steps line opened
   (`hiddenline:<n>`), Hide all, Zen, and the choices in ⌘K.
+- `tool-names`: a turn (`send:scripted-tools`) with a step of every kind and tools with long, short and malformed names: the
+  live line, the rows at desktop, tablet and phone width and at the largest text (`toolrows` fails unless no column overlaps
+  the next and a tool's argument is cut before its server, and that before its name), a tool's exact name in its opened row,
+  then the card of an MCP tool and its settled line.
 - `live-output`: a thread whose agent runs two commands (`{slowchat}` in a script starts it): the
   first, opened (`activitystep:<n>`), has printed nothing and shows only its time; the second's
   latest output lines follow it while it runs.
 - `announcements`: Settings › Appearance, Accessibility: the screen reader Announcements choice at
   Status only, then Everything (`announcements:<status|messages|everything>`), then a thread.
+- `backdrops-dark`, `backdrops-light`: what dims the page behind the command palette and a modal (the bug report), each
+  closed by a click on it (`backdrop:<palette|modal>`), then the palette in the next scheme (the system's after dark, dark
+  after light) and over a saved theme with a surface colour of its own.
 - `themes-light`, `themes-dark`: Settings › Appearance's theme cards in each scheme: a card pressed (`theme:<id>`), which
   sets both sides, then a preview of one theme for light and of another for dark (`themeside:<light|dark>:<id>`), and a
   thread whose visual and terminal are in the theme of the scheme on screen.
@@ -160,6 +174,21 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
 - `push-hooks`: a repository with a `pre-push` hook: the permission card of an agent's
   `git push` naming it, then Ship all (`shipall`) asking before it runs.
 - `model-picker`: the Threads tab's composer with its model picker open (the `modelpicker` step).
+- `model-picker-room`: that picker on a new thread in windows of several sizes: beside its chip at 930 × 440, below, over the
+  composer, the tight layout, one so short that the panel scrolls, and above in a thread; its effort stepped with the arrow keys,
+  a model with a fixed effort, an agent not set up, and a search with no match. `modelsearch:<text>` types in it,
+  `modelpick:<agent n|first|notready|setup|clear|effortleft|effortright|close>` works it, and `modelpanel:<side>:<full|tight|sheet>:<rows>`
+  fails unless it is on that side (`below`, `above`, `right`, `left`, `over`, `sheet`) in that layout, with that many models in
+  view and nothing outside it.
+- `model-picker-touch`: the same on touch screens, which `popovertouch` stands in for: a tablet's 36 px rows, a phone's sheet with
+  pills, and the sheet on an on-screen keyboard (`popoverkeyboard:<px>`) while searching, with every target 44 px tall.
+- `anchored-popovers`: the other popovers that open from their own button, in a 930 × 440 window, each checked by
+  `popoverfits:<selector>` to be wholly in the window and to hold its content: the plus menu and a tip over it, access, folders,
+  worktree, a project filter, a setting's layers and a pull request filter.
+- `folder-picker`: a new thread's folder picker (`targetsopen`) over two repositories whose folders have long names: one picked,
+  the next highlighted and ticked by key (`targetkey:<up|down|space>`), searches by branch and by path (`targetsearch:<text>`), a row
+  ticked (`targetpick:<n>`, the picked ones counting first), Start here (`targetstart:<n>`), the limit, and names cut in a 340 px window.
+- `folder-picker-touch`: the same on touch screens: a tablet's 44 and 52 px rows, a phone's sheet, and a search on its keyboard.
 - `default-access`: Settings › Permissions (`permissions`), a repository picked in its scope bar
   (`permissionscope:<n>`) and given Auto (`defaultaccess:<mode>`), then a new thread's (`newthread`) access
   popover (`accessmenu`) saying where the mode came from.
@@ -219,7 +248,18 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
   it deletes (`keepconfirm`), and the thread saying the old recording was removed.
 - `keep-awake`: Settings › General's Keep this Mac awake: off, turned on (`keepawake` presses the switch; the sandbox's otd
   runs the real `caffeinate` until it stops), disabled while the daemon is away, on again once it is back, then off.
+- `run-status-light`, `run-status-dark`: a plan run's page (`runstatus:<open|close|escape|branch|copied|focused|refresh>`): the
+  status button's details as a popover, the branch copied with its check, a pull request opened, a late heartbeat while the
+  details are open, 760 px and 390 px wide (the sheet, the more menu), offline, finished and failed. The run is changed in the
+  sandbox's database between shots (`RUN_STATUS`). `fitstall:<selector>` fails unless each control there has a touch area
+  44 px tall that no other control covers, whatever height it is drawn at.
 - `storage-reclaim`: Settings › Storage (`settingspage:storage`): the sizes (`shot:storage`), then Reclaim pressed (`reclaimstorage`) and its toast.
+- `storage-measuring`: the same page while a clone cache too big to measure in time is walked (`/System` stands in for it):
+  the database's sizes at once and `Measuring…` for the folders (`shot:measuring`), then the cache as `at least` its size,
+  which stays while it is measured again.
+- `storage-errors`: that page with a table of the sandbox's database renamed away, so the sizes cannot be read: `Measuring…`,
+  the failure with Try again (`retrystorage`), Refresh (`refreshstorage`) failing with the sizes kept, a refused Reclaim
+  with its own error, then the sizes' error gone once they are measured again.
 - `devices-settings`: Settings › Devices (`settingspage:devices`) on the sandbox's made-up devices (`otd --devices fake`):
   each kind ready, Agents can use devices turned on (`agentsusedevices`), then the daemon back (`daemon:stop`,
   `daemon:start`) as on a machine with no Android SDK: the switch still on, what to install, and Check again (`checkdevices`).
@@ -272,6 +312,9 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
   (`usageswitch:<history|limits>-<agent>`) and the Usage page keeping what was read.
 - `usage-unpriced`: the Usage page over made-up calls, the last days' mostly on models with no price:
   the note naming the models left out, and the chart's note that the cost is incomplete.
+- `usage-hover-dark`: the Usage chart over those calls, the pointer swept across it and back (`usagechart:<from>-<to>`, in
+  percent of its width), taken off it, stepped with the arrow keys and closed with Escape (`usagechart:<leave|left|right|escape>`),
+  for Cost and Tokens (`usagechart:<cost|tokens>`): no day left behind may have a gap in the fill, the line or the grid.
 - `usage-prices`: the same calls with Model prices (`modelprice:<open|set=<n>|row=<model>|input=<text>|output=<text>|cacheread=<text>|cachewrite=<text>|map=<model>|save|return|reset|escape|close>`):
   Set price opening the sheet on a model with no price, a rate refused, the price saved with Return, a second model
   mapped to it, the table marking both, then the price reset to Unpriced.
@@ -606,6 +649,25 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
   kept in the sandbox): the buttons and menus used as a hand does (`prfilter:<menu>`, or `more`, opens
   one, `prfilterkey:<down|up|press|escape>` works its focused item), a filter inside More filters
   opened, changed and cleared by keyboard, then in a 520 px and a phone-sized window.
+- `pull-request-loading`: a pull request's page while the fake forge takes seconds to answer (`delayMs` holds back a
+  pull request read on its own too): placeholders on each tab and in narrow windows, the page loaded, a refresh keeping it, a
+  first load failing (`outage`) with Try again (`prdtryagain`), then one with no description, reviewers or labels (`"bare": true`).
+- `pull-request-missing`: a pull request whose diff the fake forge refuses as too large: its other tabs as always, the
+  Files tab with the files, the reason and Try again (`prdtryagain`), refused again and then answered; then one whose
+  checks, approvals, threads, comments and commits are not known, with a caution over Merge. `missing` in
+  `pull-requests.json` holds what the forge's CLI prints, by part: `diff`, `files`, `reviewThreads`, `comments`,
+  `approvals`, `checks`, `commits` or `mergeMethods`.
+- `pull-request-large`: a pull request of 485 files: the details before any file, the first 100 with the
+  "100 of 485 files" row, Load more files (`prdmorefiles` presses it, and Try again in its place) failing, then loading
+  without moving the rows in view, a viewed mark and a draft comment kept, every page loaded, a file the forge gives no
+  patch of, narrow windows, and a push starting again from the first page. In `pull-requests.json`, `files` is how many
+  files pull request #15 changes, `filesDelayMs` how much longer each page of them takes and `filesFailPage` the page
+  that fails, counting from 1.
+- `pull-request-wide`: a pull request with long branch, reviewer and label names, a wide table and a wide code
+  block, and all three merge methods (`"wide": true` in `pull-requests.json`), in windows from 980 to 390 px and
+  with larger text. `fitswide:<selector>` fails when something in that part of the page sticks out of it sideways or
+  is cut off, and names it; what scrolls in a box of its own is fine. `prdmergekey:<left|right>` presses an arrow on
+  the chosen merge method.
 - `wake-on-pr`: a thread with an open pull request (`{prchat}`) and its details column's Wake on PR
   activity switch: on, switched off (`wakeonpr`), on again, then disabled with the daemon stopped.
 - `composer-pull-requests`: the composer's `#` menu on the fake forge: a pull request found by
@@ -666,6 +728,10 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
   `autoruns:all`), the issue and the pull request listed there with their runs (`autoruns:open`) and the same numbers of
   another repository (`issueopen:<n>`, `propen:<n>`) without any, then the failing check on the
   open page and in the list, after the sandbox's daemon came back signed out of the forge.
+- `issue-people`: the Issues page's Assignees filter (`issuefilter:1`) on a fake forge that refuses to list its people
+  (`peopleOutage`, `peopleDelayMs` and `people` in the fake forge's file): the reason with Try again
+  (`issuepicker:<n|retry|refresh|close>`, `n` being a picker of an open issue's properties), the people once it answers, the same ones at once while it is down, a
+  failed Refresh, an issue's own Assignees picker, and the filter after the daemon came back.
 - `automation-item-runs-phone`: the same in a paired client at 390 × 844, without the failing check.
 - `automation-limit`: two automations due together (`{limitruns}` makes them, and sets the overall limit to 1 with
   `ot settings`): why the second waits, in the list and on its page, then Settings › Automations' Run at most N

@@ -29,7 +29,7 @@ pub const LINEAR_API_URL: &str = "https://api.linear.app/graphql";
 const SUMMARY_FIELDS: &str = "id identifier title url updatedAt createdAt \
      creator { id displayName name avatarUrl } \
      state { id name type } assignee { id displayName name avatarUrl } \
-     labels { nodes { name color description } } \
+     labels(first: 50) { nodes { name color description } } \
      priority priorityLabel project { name } cycle { name number endsAt } estimate \
      parent { identifier title url }";
 
@@ -57,7 +57,7 @@ const COUNT_PAGE: u32 = 250;
 /// The message a rate-limited request fails with, so a count can tell it from other failures.
 const RATE_LIMITED: &str = "Linear is rate limiting requests: try again shortly";
 
-/// Nodes per page of a label or member listing (Linear's largest page is 250).
+/// Nodes per page of a label, member or issue listing (Linear's largest page is 250).
 const PAGE: u32 = 100;
 
 /// What the Linear adapter can do beyond reading, commenting, moving and filing: the pickers,
@@ -655,7 +655,7 @@ impl LinearTracker {
         let data = self
             .graphql(
                 &format!(
-                    "query Team($key: String!) {{ teams(filter: {{ key: {{ eq: $key }} }}) \
+                    "query Team($key: String!) {{ teams(first: 1, filter: {{ key: {{ eq: $key }} }}) \
                      {{ nodes {{ {fields} }} }} }}"
                 ),
                 json!({ "key": self.team }),
@@ -715,7 +715,7 @@ impl LinearTracker {
             )
         } else {
             (
-                "query User($who: String!) { users(filter: { or: [\
+                "query User($who: String!) { users(first: 1, filter: { or: [\
                  { displayName: { eqIgnoreCase: $who } }, { name: { eqIgnoreCase: $who } }, \
                  { email: { eqIgnoreCase: $who } }] }) { nodes { id } } }"
                     .to_owned(),
@@ -1109,8 +1109,8 @@ impl IssueTracker for LinearTracker {
             let nodes = self
                 .paged(
                     &format!(
-                        "query Members($team: String!, $after: String) {{ teams(filter: {{ key: \
-                         {{ eq: $team }} }}) {{ nodes {{ members(first: {PAGE}, after: $after) \
+                        "query Members($team: String!, $after: String) {{ teams(first: 1, filter: \
+                         {{ key: {{ eq: $team }} }}) {{ nodes {{ members(first: {PAGE}, after: $after) \
                          {{ nodes {{ id displayName name avatarUrl }} \
                          pageInfo {{ hasNextPage endCursor }} }} }} }} }}"
                     ),
@@ -1607,7 +1607,7 @@ mod tests {
             if query.contains("issueLabels") {
                 data(json!({ "issueLabels": { "nodes": [
                     { "id": "l-bug", "name": "Bug" }, { "id": "l-ui", "name": "UI" }] } }))
-            } else if query.contains("teams(filter") {
+            } else if query.contains("teams(first: 1, filter") {
                 data(json!({ "teams": { "nodes": [{ "id": "team-1" }] } }))
             } else if query.contains("viewer") {
                 data(json!({ "viewer": { "id": "user-me" } }))
@@ -1642,7 +1642,7 @@ mod tests {
     #[tokio::test]
     async fn an_unknown_label_files_nothing() -> TestResult {
         let mock = Mock::start(|seen| {
-            if query_of(seen).contains("teams(filter") {
+            if query_of(seen).contains("teams(first: 1, filter") {
                 data(json!({ "teams": { "nodes": [{ "id": "team-1" }] } }))
             } else {
                 data(json!({ "issueLabels": { "nodes": [] } }))
@@ -1712,7 +1712,7 @@ mod tests {
         assert!(!issue.permissions.can_update && !issue.permissions.can_delete);
         let query = query_of(&mock.seen()[0]);
         assert!(query.contains("assignee { id displayName name avatarUrl }"));
-        assert!(query.contains("labels { nodes { name color description } }"));
+        assert!(query.contains("labels(first: 50) { nodes { name color description } }"));
         Ok(())
     }
 
@@ -1801,8 +1801,120 @@ mod tests {
         assert_eq!(users[1].avatar_url.as_deref(), Some("https://img/b.png"));
         let seen = mock.seen();
         assert!(query_of(&seen[0]).contains("members(first: 100, after: $after)"));
+        assert!(query_of(&seen[0]).contains("teams(first: 1, filter"));
         assert_eq!(seen[0].json()["variables"]["team"], json!("ENG"));
         assert_eq!(seen[1].json()["variables"]["after"], json!("m-1"));
+        Ok(())
+    }
+
+    /// What Linear scores `query`, as its docs say: 0.1 a property, 1 an object, and a connection multiplies
+    /// what is in it by its `first`, or by 50 when it names none
+    /// (<https://linear.app/developers/rate-limiting>).
+    fn complexity(query: &str) -> f64 {
+        /// The score of the selection that starts at `at`, after its `{`, and where it ends.
+        fn selection(text: &[u8], mut at: usize) -> (f64, usize) {
+            let mut score = 0.0;
+            loop {
+                while text[at].is_ascii_whitespace() {
+                    at += 1;
+                }
+                if text[at] == b'}' {
+                    return (score, at + 1);
+                }
+                let name = at;
+                while text[at].is_ascii_alphanumeric() {
+                    at += 1;
+                }
+                assert!(at > name, "{}", String::from_utf8_lossy(&text[at..]));
+                let mut arguments = "";
+                if text[at] == b'(' {
+                    let open = at;
+                    while text[at] != b')' {
+                        at += 1;
+                    }
+                    arguments = std::str::from_utf8(&text[open..at]).expect("text");
+                    at += 1;
+                }
+                while text[at].is_ascii_whitespace() {
+                    at += 1;
+                }
+                if text[at] != b'{' {
+                    score += 0.1;
+                    continue;
+                }
+                let inside = at + 1;
+                let (children, end) = selection(text, inside);
+                let is_connection = text[inside..].trim_ascii_start().starts_with(b"nodes");
+                score += if is_connection {
+                    let first = arguments.split("first: ").nth(1).map_or(50.0, |rest| {
+                        rest.split(|c: char| !c.is_ascii_digit())
+                            .next()
+                            .and_then(|digits| digits.parse().ok())
+                            .expect("a number")
+                    });
+                    first * children
+                } else {
+                    1.0 + children
+                };
+                at = end;
+            }
+        }
+        let open = query.find('{').expect("a selection");
+        selection(query.as_bytes(), open + 1).0
+    }
+
+    #[test]
+    fn the_score_is_the_one_linear_documents() {
+        // Its own examples: 66 and 14, rounded up.
+        let created = |first: &str| {
+            complexity(&format!(
+                "query {{ user(id: \"me\") {{ createdIssues{first} {{ nodes {{ id title createdAt }} }} }} }}"
+            ))
+            .ceil()
+        };
+        assert!((created("") - 66.0).abs() < 0.01);
+        assert!((created("(first: 10)") - 14.0).abs() < 0.01);
+        // The people query as it was, refused as too complex: 50 teams by default, 100 members each.
+        let old = "query Members { teams(filter: { key: { eq: $team } }) { nodes { members(first: 100) \
+                   { nodes { id displayName name avatarUrl } pageInfo { hasNextPage endCursor } } } } }";
+        assert!(complexity(old) > 10_000.0, "{}", complexity(old));
+    }
+
+    #[tokio::test]
+    async fn every_read_stays_under_linears_complexity_limit() -> TestResult {
+        let mock = Mock::start(|seen| {
+            let query = query_of(seen);
+            let page = json!({ "nodes": [], "pageInfo": { "hasNextPage": false } });
+            data(if query.contains("members") {
+                json!({ "teams": { "nodes": [{ "members": page }] } })
+            } else if query.contains("issue(id") {
+                json!({ "issue": node("ENG-1", ("s-todo", "Todo", "unstarted")) })
+            } else {
+                json!({ "issues": page, "issueLabels": page, "teams": { "nodes": [{ "id": "t-1" }] },
+                        "users": { "nodes": [{ "id": "u-1" }] } })
+            })
+        })
+        .await?;
+        let (linear, cancel) = (tracker(&mock)?, CancellationToken::new());
+        linear.assignable_users(&cancel).await?;
+        let people = mock.seen();
+        let score = complexity(&query_of(&people[0]));
+        assert!(score < 500.0, "the people query scores {score}");
+
+        linear.list(&IssueFilter::default(), &cancel).await?;
+        linear.changed_since(0, &cancel).await?;
+        linear.counts(&cancel).await?;
+        linear.labels(&cancel).await?;
+        linear.teams(&cancel).await?;
+        linear.team_node("id", &cancel).await?;
+        linear.user_id("bob", &cancel).await?;
+        linear.get("ENG-1", &cancel).await?;
+        linear.transitions("ENG-1", &cancel).await?;
+        for seen in mock.seen() {
+            let query = query_of(&seen);
+            let score = complexity(&query);
+            assert!(score < 8_000.0, "{score}: {query}");
+        }
         Ok(())
     }
 

@@ -13,6 +13,7 @@ mod gitlab;
 mod pull_changes;
 mod pull_ci;
 mod pull_detail;
+mod pull_files;
 mod pull_page;
 mod pull_search;
 mod pull_write;
@@ -28,7 +29,9 @@ pub use github::GhTracker;
 pub use gitlab::GlabTracker;
 pub(crate) use pull_changes::Changes;
 pub use pull_ci::LOG_TAIL_BYTES;
+pub(crate) use pull_detail::plain_reason;
 pub use pull_detail::{PullRequestDetailSource, unsupported_pull_request_detail};
+pub use pull_files::PULL_REQUEST_FILES_PAGE_SIZE;
 pub use pull_page::{
     PULL_REQUEST_PAGE_SIZE, PullRequestAskPart, PullRequestPage, PullRequestPageAsk,
     PullRequestPageFailure, PullRequestPageRow, PullRequestScope,

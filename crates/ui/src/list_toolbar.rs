@@ -150,14 +150,16 @@ pub(crate) fn ListToolbar(
     }
 }
 
-/// Traps Tab inside the sheet, and closes it on a swipe down from its top.
+/// Traps Tab inside the sheet `SHEET`, and closes it on a swipe down from its top, which presses
+/// `BACKDROP`. [`sheet_keys`] puts both selectors in.
 const SHEET_KEYS: &str = r#"
-const sheet = document.querySelector('.view-sheet');
+const sheet = document.querySelector(SHEET);
 if (sheet && !sheet.dataset.trapped) {
   sheet.dataset.trapped = '1';
   sheet.addEventListener('keydown', (event) => {
     if (event.key !== 'Tab') return;
-    const items = [...sheet.querySelectorAll('button')].filter((el) => !el.disabled);
+    const items = [...sheet.querySelectorAll('button, input, select, [tabindex="0"]')]
+      .filter((el) => !el.disabled && el.getClientRects().length);
     if (!items.length) { event.preventDefault(); return; }
     const first = items[0];
     const last = items[items.length - 1];
@@ -168,16 +170,30 @@ if (sheet && !sheet.dataset.trapped) {
   });
   let startY = null;
   sheet.addEventListener('touchstart', (event) => {
-    startY = sheet.scrollTop <= 0 ? event.touches[0].clientY : null;
+    // A list in the sheet that is scrolled down is being scrolled back up.
+    let top = true;
+    for (let el = event.target; el && top; el = el === sheet ? null : el.parentElement) top = el.scrollTop <= 0;
+    startY = top ? event.touches[0].clientY : null;
   }, { passive: true });
   sheet.addEventListener('touchend', (event) => {
     if (startY !== null && event.changedTouches[0].clientY - startY > 60) {
-      document.querySelector('.view-backdrop')?.click();
+      if (BACKDROP) document.querySelector(BACKDROP)?.click();
     }
     startY = null;
   }, { passive: true });
 }
 "#;
+
+/// The script that keeps Tab inside the element `sheet` selects and, with a `backdrop` to press,
+/// closes it on a swipe down.
+pub(crate) fn sheet_keys(sheet: &str, backdrop: Option<&str>) -> String {
+    let quote = |text: Option<&str>| serde_json::json!(text).to_string();
+    format!(
+        "const SHEET = {}, BACKDROP = {};\n{SHEET_KEYS}",
+        quote(Some(sheet)),
+        quote(backdrop)
+    )
+}
 
 /// Focuses the sheet's first control (the back button on a drill-in, else the first row).
 const FOCUS_FIRST: &str = "document.querySelector('.view-sheet [data-first]')?.focus();";
@@ -221,7 +237,7 @@ pub(crate) fn ViewSheet(
                 }
             },
             onmounted: move |_| async move {
-                document::eval(SHEET_KEYS);
+                document::eval(&sheet_keys(".view-sheet", Some(".view-backdrop")));
                 document::eval(FOCUS_FIRST);
             },
             div { class: "more-grip", aria_hidden: "true" }

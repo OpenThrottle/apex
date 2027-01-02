@@ -193,6 +193,7 @@ pub mod properties;
 pub mod publish;
 pub mod published_themes;
 pub mod pull_request_detail;
+pub mod pull_request_files;
 pub mod pull_request_offline;
 pub mod pull_request_route;
 pub mod pull_requests_page;
@@ -235,6 +236,7 @@ pub mod source_control;
 mod step_diff;
 pub mod stepper;
 pub mod storage;
+pub mod target_picker;
 pub mod task;
 pub mod task_changes;
 pub mod task_panel;
@@ -258,6 +260,7 @@ pub mod thread_details;
 pub mod thread_repositories;
 pub mod thread_settings;
 pub mod toasts;
+pub mod tool_name;
 pub mod tooltip;
 pub mod update_everything;
 pub mod updates;
@@ -584,13 +587,14 @@ pub use pull_request_detail::{
     OutdatedDraftView, PullRequestActionView, PullRequestCheckView, PullRequestChecksView,
     PullRequestCiJobView, PullRequestCiLogView, PullRequestCiStageView, PullRequestCiView,
     PullRequestCommentView, PullRequestCommitView, PullRequestConversationView,
-    PullRequestDetailView, PullRequestFactView, PullRequestFilesView, PullRequestGuideStepView,
-    PullRequestGuideView, PullRequestInput, PullRequestMergeChoiceView, PullRequestMergeView,
-    PullRequestNewCommentView, PullRequestOverviewView, PullRequestPage, PullRequestReplyView,
-    PullRequestReviewBarView, PullRequestReviewChoiceView, PullRequestReviewKind,
-    PullRequestReviewerView, PullRequestStackLayerView, PullRequestStackView, PullRequestTab,
-    PullRequestThreadItemView,
+    PullRequestDetailView, PullRequestDiffMissingView, PullRequestFactView, PullRequestFilesView,
+    PullRequestGuideStepView, PullRequestGuideView, PullRequestInput, PullRequestMergeChoiceView,
+    PullRequestMergeView, PullRequestNewCommentView, PullRequestOverviewView, PullRequestPage,
+    PullRequestPhase, PullRequestReplyView, PullRequestReviewBarView, PullRequestReviewChoiceView,
+    PullRequestReviewKind, PullRequestReviewerView, PullRequestStackLayerView,
+    PullRequestStackView, PullRequestTab, PullRequestThreadItemView,
 };
+pub use pull_request_files::{PullRequestFileNoteView, PullRequestMoreFilesView};
 pub use pull_requests_page::{
     LinkedThread, PullRequestBadgeView, PullRequestFailureView, PullRequestFailuresView,
     PullRequestMenuOption, PullRequestMenuView, PullRequestNameFormView, PullRequestRowView,
@@ -625,10 +629,10 @@ pub use rewind::{
 };
 pub use route_toolbar::{
     BreadcrumbView, CrumbView, PrimaryActionView, RouteToolbarView, ToolbarActionView,
-    ToolbarMenuView, ToolbarStatView, ToolbarStatusView, ToolbarStepperView, UnderlineTabView,
-    step_tab,
+    ToolbarLinkView, ToolbarMenuView, ToolbarStatView, ToolbarStatusDetailsView, ToolbarStatusView,
+    ToolbarStepperView, UnderlineTabView, step_tab,
 };
-pub use run_layout::FactView;
+pub use run_layout::{CopyFactView, FactView};
 pub use run_output::{
     BlockNoticeView, LineSegmentView, OutputBlockView, OutputLine, OutputLineView,
 };
@@ -691,6 +695,7 @@ pub use stepper::{StepDirection, StepperView};
 pub use storage::{
     RetentionConfirmView, RetentionKind, RetentionRowView, StorageRowView, StorageView,
 };
+pub use target_picker::{CutPartView, CutTextView};
 pub use task::{TaskDetailView, TaskRefView};
 pub use task_changes::{TaskChangesInput, TaskChangesView, TaskCommitView, TaskReviewBarView};
 pub use task_panel::{

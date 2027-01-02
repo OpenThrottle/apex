@@ -44,6 +44,7 @@ use crate::picker::{self, Picker};
 use crate::project_folders::missing_repositories;
 use crate::session_commands::{SessionCommand, driver_label};
 use crate::slash_commands::{self, SlashCommandView, SlashEntry, SlashSection, SlashToken};
+use crate::target_picker::{self, CutTextView, cut_text};
 use drafts::{DraftContent, DraftSync, NewSlot};
 pub(crate) use prompt_link::{LinkAppended, LinkChoice, LinkDraft};
 use prompt_link::{LinkPull, NoticeKey};
@@ -595,6 +596,13 @@ pub struct TargetChoiceView {
     pub position: Option<u32>,
     pub can_toggle: bool,
     pub disabled_reason: Option<String>,
+    /// The name the row shows: the branch when the folder is named after it, else the folder.
+    pub name: CutTextView,
+    /// The row's second line, when it adds something. On the first picked folder it follows "Starts
+    /// here".
+    pub line: Option<CutTextView>,
+    /// The second line says what is wrong with the folder: it is gone.
+    pub missing: bool,
 }
 
 /// The checkouts of one repository in the target picker.
@@ -604,9 +612,11 @@ pub struct TargetGroupView {
     /// or archived), which comes last.
     pub repository_id: Option<String>,
     pub name: String,
-    /// `owner/repo` from the normalized remote; none for a local-only repository.
+    /// `owner/repo` from the normalized remote; none for a local-only repository and when it is the
+    /// name.
     pub remote_label: Option<String>,
-    /// The primary first, then worktrees by name; only the ones matching the filter.
+    /// The ones that are not picked (`ComposerView::picked_targets`): the primary first, then by the
+    /// name shown; only the ones matching the filter. Never empty.
     pub choices: Vec<TargetChoiceView>,
     /// How many of the group's checkouts are selected (whatever the filter hides).
     pub selected_count: u32,
@@ -757,7 +767,16 @@ pub struct ComposerView {
     pub devices: DevicesToggleView,
     /// The browser profile the thread uses, beside the switch.
     pub browser_profile: BrowserProfilePickerView,
-    /// The target picker: checkouts grouped by repository.
+    /// The target picker's picked folders, in the order they were picked and across repositories. The
+    /// search does not filter them.
+    pub picked_targets: Vec<TargetChoiceView>,
+    /// "Up to 4", or "2 of 4" once some are picked.
+    pub target_count_label: String,
+    /// Why the other folders cannot be picked: offline, or the limit is reached.
+    pub target_note: Option<String>,
+    /// Shown in place of the groups when there is none.
+    pub target_empty: Option<String>,
+    /// The target picker's other checkouts, grouped by repository.
     pub target_groups: Vec<TargetGroupView>,
     /// The search box's text.
     pub target_filter: String,
@@ -3082,6 +3101,8 @@ impl ComposerScreen {
             Event::ModelPickerAgentBrowsed(driver) => {
                 if self.capabilities.iter().any(|c| c.id == driver) {
                     self.model_picker.browsing = Some(driver);
+                    // Its models, not the last search's.
+                    self.model_picker.query.clear();
                 }
                 Vec::new()
             }
@@ -3261,6 +3282,14 @@ impl ComposerScreen {
             Event::TargetToggled(id) => {
                 if !self.online || self.own_folder() || !self.checkouts.iter().any(|c| c.id == id) {
                     return Vec::new();
+                }
+                // A folder goes back to its group, which stays as it was.
+                if self.targets.contains(&id)
+                    && let Some(checkout) = self.checkouts.iter().find(|c| c.id == id)
+                {
+                    let key = self.group_of(checkout);
+                    let open = self.group_default_open(key);
+                    self.group_open.insert(key, open);
                 }
                 let max = self.max_targets();
                 if !picker::toggle_ordered(&mut self.targets, id, max) {
@@ -3734,54 +3763,50 @@ impl ComposerScreen {
             let repository = key.and_then(|id| self.repositories.iter().find(|r| r.id == id));
             let name = repository.map_or_else(|| "Other".to_owned(), |r| r.name.clone());
             let remote = repository.and_then(|r| r.remote_url.as_deref());
-            let remote_label = remote.and_then(remote_label);
+            let remote_label = remote.and_then(remote_label).filter(|label| *label != name);
             let mut members: Vec<&Checkout> = self
                 .checkouts
                 .iter()
                 .filter(|c| self.listed(c) && self.group_of(c) == key)
                 .collect();
-            members.sort_by(|a, b| {
-                (
-                    crate::common::checkout_kind_rank(a.kind),
-                    a.display_name.to_lowercase(),
-                    &a.path,
-                )
-                    .cmp(&(
-                        crate::common::checkout_kind_rank(b.kind),
-                        b.display_name.to_lowercase(),
-                        &b.path,
-                    ))
-            });
             let selected_count = members
                 .iter()
                 .filter(|c| self.targets.contains(&c.id))
                 .count();
+            members.retain(|c| !self.targets.contains(&c.id));
+            members.sort_by_cached_key(|c| {
+                (
+                    c.kind != CheckoutKind::Primary,
+                    target_picker::shown_name(c).to_lowercase(),
+                    c.path.clone(),
+                )
+            });
             let group_matches = !filter.is_empty()
                 && picker::contains_query(
                     filter,
                     [Some(name.as_str()), remote].into_iter().flatten(),
                 );
             if !filter.is_empty() && !group_matches {
-                members.retain(|c| {
-                    picker::contains_query(
-                        filter,
-                        [
-                            Some(c.display_name.as_str()),
-                            c.branch.as_deref(),
-                            Some(c.path.as_str()),
-                        ]
-                        .into_iter()
-                        .flatten(),
-                    )
-                });
-                if members.is_empty() {
-                    continue;
-                }
+                members.retain(|c| target_picker::matches(c, filter));
+            }
+            if members.is_empty() {
+                continue;
             }
             let expanded = !filter.is_empty() || self.group_default_open(key);
             let choices = members
                 .into_iter()
-                .map(|c| self.choice_view(c, max))
+                .map(|c| {
+                    let line = if group_matches {
+                        target_picker::own_line(c)
+                    } else {
+                        target_picker::searched_line(c, filter)
+                    };
+                    TargetChoiceView {
+                        name: cut_text(target_picker::shown_name(c), filter),
+                        line: line.map(|line| cut_text(&line, filter)),
+                        ..self.choice_view(c, max)
+                    }
+                })
                 .collect();
             let rank = match (key.is_none(), Some(key) == first_group, selected_count) {
                 (true, _, _) => 3,
@@ -3803,6 +3828,39 @@ impl ComposerScreen {
         }
         groups.sort_by_cached_key(|(rank, g)| (*rank, g.name.to_lowercase()));
         groups.into_iter().map(|(_, g)| g).collect()
+    }
+
+    /// The picked folders. A second line names the repository, since they are not in its group.
+    fn picked_targets(&self, max: usize) -> Vec<TargetChoiceView> {
+        self.targets
+            .iter()
+            .filter_map(|id| self.checkouts.iter().find(|c| c.id == *id))
+            .enumerate()
+            .map(|(at, checkout)| {
+                let repository = self
+                    .repositories
+                    .iter()
+                    .find(|r| r.id == checkout.repository_id)
+                    .map_or("Other", |r| r.name.as_str());
+                let missing = checkout.missing_since.is_some();
+                let own = if missing {
+                    Some("Folder missing".to_owned())
+                } else if at == 0 {
+                    None
+                } else {
+                    target_picker::own_line(checkout)
+                };
+                let line = own.map_or_else(
+                    || repository.to_owned(),
+                    |own| format!("{repository} · {own}"),
+                );
+                TargetChoiceView {
+                    line: Some(cut_text(&line, "")),
+                    missing,
+                    ..self.choice_view(checkout, max)
+                }
+            })
+            .collect()
     }
 
     fn choice_view(&self, checkout: &Checkout, max: usize) -> TargetChoiceView {
@@ -3831,6 +3889,9 @@ impl ComposerScreen {
             } else {
                 None
             },
+            name: cut_text(target_picker::shown_name(checkout), ""),
+            line: None,
+            missing: false,
         }
     }
 
@@ -4267,6 +4328,8 @@ impl ComposerScreen {
         let caps = self.caps();
         let blocker = self.blocker();
         let max = self.max_targets();
+        let picked_targets = self.picked_targets(max);
+        let target_groups = self.target_groups(max);
         let choices = |ids: Vec<(String, String)>, selected: Option<&String>| {
             ids.into_iter()
                 .map(|(id, label)| ChoiceView {
@@ -4361,7 +4424,29 @@ impl ComposerScreen {
             browser: self.browser_view(),
             devices: self.devices_view(None),
             browser_profile: self.browser_profile_view(),
-            target_groups: self.target_groups(max),
+            target_count_label: if picked_targets.is_empty() {
+                format!("Up to {max}")
+            } else {
+                format!("{} of {max}", picked_targets.len())
+            },
+            target_note: if !self.online {
+                Some(OFFLINE_REASON.to_owned())
+            } else if self.targets.len() >= max {
+                Some("Untick one to pick another.".to_owned())
+            } else {
+                None
+            },
+            target_empty: if !target_groups.is_empty() {
+                None
+            } else if !self.target_picker.query().trim().is_empty() {
+                Some("No folders match.".to_owned())
+            } else if picked_targets.is_empty() {
+                Some("No folders to choose from.".to_owned())
+            } else {
+                None
+            },
+            picked_targets,
+            target_groups,
             target_filter: self.target_picker.query().to_owned(),
             target_summary: self.target_summary(),
             max_targets: u32::try_from(max).unwrap_or(u32::MAX),
@@ -5004,7 +5089,7 @@ pub(crate) mod tests {
         checkout_in(RepositoryId::new_v7(), name, kind)
     }
 
-    pub(super) fn checkout_in(
+    pub(crate) fn checkout_in(
         repository_id: RepositoryId,
         name: &str,
         kind: CheckoutKind,
@@ -5086,13 +5171,144 @@ pub(crate) mod tests {
             repositories: vec![apex],
         });
         let v = screen.view(false);
-        assert_eq!(labels(&v), ["main", "apex-scratch", "a-wt"]);
+        // The only repository's primary checkout is picked from the start.
+        assert_eq!(picked(&v), ["main"]);
+        assert_eq!(labels(&v), ["a-wt", "apex-scratch"]);
         let choice = &v.target_groups[0].choices[1];
         assert_eq!(choice.kind, "clone");
         assert_eq!(choice.detail, "clone · b-apex-scratch");
         assert!(!choice.is_primary_checkout);
         assert!(choice.can_toggle);
         assert_eq!(choice.id, clone.id.to_string());
+    }
+
+    fn picked(v: &ComposerView) -> Vec<&str> {
+        v.picked_targets
+            .iter()
+            .map(|c| c.name.text.as_str())
+            .collect()
+    }
+
+    fn picked_lines(v: &ComposerView) -> Vec<&str> {
+        v.picked_targets
+            .iter()
+            .filter_map(|c| c.line.as_ref())
+            .map(|l| l.text.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn picked_folders_are_one_list_in_pick_order_and_not_in_their_groups() {
+        let (mut screen, checkouts) = picker();
+        let [zeta, alpha, a_wt] = ["zeta", "alpha", "a-wt"].map(|n| id_of(&checkouts, n));
+        screen.update(Event::TargetToggled(zeta));
+        screen.update(Event::TargetToggled(a_wt));
+        let v = screen.view(false);
+        assert_eq!(picked(&v), ["zeta", "a-wt"]);
+        assert_eq!(picked_lines(&v), ["zeta", "alpha · b-a-wt"]);
+        assert_eq!(labels(&v), ["shared", "alpha", "shared", "lost", "old"]);
+        assert_eq!(group_names(&v), ["zeta", "alpha", "Other"]);
+
+        // Starting in the other one swaps them.
+        screen.update(Event::TargetMadeFirst(a_wt));
+        let v = screen.view(false);
+        assert_eq!(picked(&v), ["a-wt", "zeta"]);
+        assert_eq!(picked_lines(&v), ["alpha", "zeta · Main checkout · b-zeta"]);
+
+        // Back in its group, which stays open with it.
+        screen.update(Event::TargetToggled(a_wt));
+        let v = screen.view(false);
+        assert_eq!(picked(&v), ["zeta"]);
+        let group = v.target_groups.iter().find(|g| g.name == "alpha");
+        let group = group.expect("alpha");
+        assert!(group.expanded);
+        assert_eq!(group.choices.len(), 3);
+        assert_eq!(group.choices[0].id, alpha.to_string());
+        assert_eq!(group.choices[1].id, a_wt.to_string());
+    }
+
+    #[test]
+    fn a_group_with_every_folder_picked_is_hidden() {
+        let (mut screen, checkouts) = picker();
+        let in_zeta: Vec<CheckoutId> = checkouts
+            .iter()
+            .filter(|c| c.path.contains("zeta"))
+            .map(|c| c.id)
+            .collect();
+        for id in &in_zeta {
+            screen.update(Event::TargetToggled(*id));
+        }
+        assert_eq!(group_names(&screen.view(false)), ["alpha", "Other"]);
+        screen.update(Event::TargetToggled(in_zeta[0]));
+        assert!(group_names(&screen.view(false)).contains(&"zeta"));
+    }
+
+    #[test]
+    fn the_search_leaves_the_picked_folders_and_marks_the_rest() {
+        let (mut screen, checkouts) = picker();
+        screen.update(Event::TargetToggled(id_of(&checkouts, "zeta")));
+        screen.update(Event::TargetFilterChanged("SHARED".to_owned()));
+        let v = screen.view(false);
+        assert_eq!(picked(&v), ["zeta"]);
+        assert!(!v.picked_targets[0].name.parts[0].matched);
+        assert_eq!(labels(&v), ["shared", "shared"]);
+        assert!(v.target_groups[0].choices[0].name.parts[0].matched);
+
+        screen.update(Event::TargetFilterChanged("zzz".to_owned()));
+        let v = screen.view(false);
+        assert_eq!(picked(&v), ["zeta"]);
+        assert_eq!(v.target_empty.as_deref(), Some("No folders match."));
+
+        // Found by its path alone: the row shows the path. Found by its group, it stays as it is.
+        screen.update(Event::TargetFilterChanged("wt/alpha/sh".to_owned()));
+        let row = screen.view(false).target_groups[0].choices[0].clone();
+        assert_eq!(row.line.expect("a line").text, "/wt/alpha/shared");
+        screen.update(Event::TargetFilterChanged("alph".to_owned()));
+        let v = screen.view(false);
+        assert_eq!(
+            v.target_groups[0].choices[1]
+                .line
+                .as_ref()
+                .map(|l| l.text.as_str()),
+            Some("b-a-wt")
+        );
+    }
+
+    #[test]
+    fn a_picked_folder_that_is_gone_says_so_and_can_be_unticked() {
+        let (mut screen, mut checkouts) = ready(ChatPrefs::default());
+        let [main, a] = ["main", "wt-a"].map(|n| id_of(&checkouts, n));
+        screen.update(Event::TargetToggled(main));
+        screen.update(Event::TargetToggled(a));
+        for checkout in &mut checkouts {
+            checkout.missing_since = (checkout.id == a).then_some(UnixMillis(5));
+        }
+        let repositories = screen.repositories.clone();
+        screen.update(Event::SetupLoaded {
+            capabilities: vec![caps()],
+            checkouts,
+            repositories,
+        });
+        let v = screen.view(false);
+        assert_eq!(picked_lines(&v), ["apex", "apex · Folder missing"]);
+        assert!(v.picked_targets[1].missing && v.picked_targets[1].can_toggle);
+        screen.update(Event::TargetToggled(a));
+        let v = screen.view(false);
+        assert_eq!(picked(&v), ["main"]);
+        assert_eq!(labels(&v), ["wt-b"], "a missing folder is not offered");
+    }
+
+    #[test]
+    fn a_remote_that_is_the_name_is_not_said_twice() {
+        let mut screen = ComposerScreen::new(ChatPrefs::default());
+        screen.set_online(true);
+        let apex = repository("Org/apex", Some("https://github.com/Org/apex"), false);
+        screen.update(Event::SetupLoaded {
+            capabilities: vec![caps()],
+            checkouts: vec![checkout_in(apex.id, "wt", CheckoutKind::Worktree)],
+            repositories: vec![apex],
+        });
+        assert_eq!(screen.view(false).target_groups[0].remote_label, None);
     }
 
     fn labels(v: &ComposerView) -> Vec<&str> {
@@ -5547,6 +5763,7 @@ pub(crate) mod tests {
         assert_eq!(v.access_modes[2].access, ChatAccess::Auto);
         // Primary first, then worktrees by name.
         assert_eq!(labels(&v), ["main", "wt-a", "wt-b"]);
+        assert_eq!(v.target_count_label, "Up to 2");
         let choices = &v.target_groups[0].choices;
         assert!(choices[0].is_primary_checkout);
         assert_eq!(choices[0].detail, "primary · b-main");
@@ -5577,15 +5794,25 @@ pub(crate) mod tests {
             "capped at the driver's maximum"
         );
         let v = screen.view(false);
-        let choices = &v.target_groups[0].choices;
         assert_eq!(
-            choices.iter().map(|t| t.position).collect::<Vec<_>>(),
-            [Some(2), Some(1), None]
+            v.picked_targets
+                .iter()
+                .map(|t| (t.label.as_str(), t.position))
+                .collect::<Vec<_>>(),
+            [("wt-a", Some(1)), ("main", Some(2))]
         );
-        assert!(!choices[2].can_toggle);
+        assert!(v.picked_targets.iter().all(|t| t.can_toggle));
+        let [left] = &v.target_groups[0].choices[..] else {
+            panic!("one folder is not picked");
+        };
+        assert!(!left.can_toggle);
+        assert_eq!(left.disabled_reason.as_deref(), Some("At most 2 folders"));
+        // The limit is said once.
+        assert_eq!(left.line.as_ref().map(|l| l.text.as_str()), Some("b-wt-b"));
+        assert_eq!(v.target_count_label, "2 of 2");
         assert_eq!(
-            choices[2].disabled_reason.as_deref(),
-            Some("At most 2 folders")
+            v.target_note.as_deref(),
+            Some("Untick one to pick another.")
         );
         assert!(v.can_send);
 
@@ -5594,6 +5821,7 @@ pub(crate) mod tests {
         assert_eq!(screen.targets, [main, a]);
         screen.update(Event::TargetToggled(a));
         assert_eq!(screen.targets, [main]);
+        assert_eq!(screen.view(false).target_note, None);
     }
 
     #[test]
@@ -5698,7 +5926,7 @@ pub(crate) mod tests {
             v.models.iter().find(|m| m.selected).map(|m| m.id.as_str()),
             Some("sonnet")
         );
-        assert!(v.target_groups[0].choices[0].selected);
+        assert!(v.picked_targets[0].selected);
         assert!(v.warning.is_none());
 
         // Ticking "remember" keeps it.
@@ -6389,6 +6617,8 @@ pub(crate) mod tests {
                 .flat_map(|g| &g.choices)
                 .all(|t| !t.can_toggle)
         );
+        assert!(!v.picked_targets[0].can_toggle);
+        assert_eq!(v.target_note.as_deref(), Some(OFFLINE_REASON));
         assert_eq!(screen.update(Event::SendTapped), []);
         assert_eq!(
             screen.update(Event::AccessSelected(ChatAccess::FullAccess)),
@@ -9026,7 +9256,7 @@ pub(crate) mod tests {
         assert!(v.model_picker.groups.is_empty());
         assert_eq!(
             v.model_picker.empty_label.as_deref(),
-            Some("No model matches “zzz”")
+            Some("No models match “zzz”")
         );
 
         // Picking another agent's model moves the new thread to it, and the chip follows.
@@ -9104,8 +9334,9 @@ pub(crate) mod tests {
         assert!(v.model_picker.agents[..9].iter().all(|a| a.set_up));
         assert_eq!(
             v.model_picker.not_set_up_label.as_deref(),
-            Some("3 more, not set up")
+            Some("Not set up")
         );
+        assert_eq!(v.model_picker.needs_setup(), None);
         assert_eq!(v.model_picker.count_label, "30 models");
 
         // Browsing another agent shows its models and changes nothing.
@@ -9119,6 +9350,20 @@ pub(crate) mod tests {
         );
         assert_eq!(v.model_picker.groups[0].models[0].driver, "qwen");
         assert_eq!(v.driver_id, "claude");
+
+        // One not set up says why; a search is over every agent's models again.
+        screen.update(Event::ModelPickerAgentBrowsed("goose".to_owned()));
+        let v = screen.view(false);
+        let goose = v.model_picker.needs_setup().expect("goose is not set up");
+        assert_eq!(goose.id, "goose");
+        assert!(goose.note.is_some());
+        assert_eq!(goose.setup_page(), crate::settings::SettingsPage::AgentClis);
+        screen.update(Event::ModelPickerQueryChanged("model".to_owned()));
+        assert_eq!(screen.view(false).model_picker.needs_setup(), None);
+        // Choosing an agent ends the search.
+        screen.update(Event::ModelPickerAgentBrowsed("goose".to_owned()));
+        let v = screen.view(false);
+        assert!(v.model_picker.query.is_empty() && v.model_picker.needs_setup().is_some());
     }
 
     #[test]

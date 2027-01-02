@@ -307,6 +307,7 @@ pub fn toolbar(input: &ToolbarInput<'_>) -> RouteToolbarView {
         status: input.status.map(|status| ToolbarStatusView {
             label: status.pill.clone(),
             tone: status.tone,
+            details: None,
         }),
         ..RouteToolbarView::default()
     }

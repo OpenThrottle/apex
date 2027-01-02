@@ -308,7 +308,7 @@ impl Found {
 }
 
 /// The value of the header `name` among a response's headers.
-fn header<'a>(headers: &'a str, name: &str) -> Option<&'a str> {
+pub(super) fn header<'a>(headers: &'a str, name: &str) -> Option<&'a str> {
     headers.lines().find_map(|line| {
         let (key, value) = line.split_once(':')?;
         key.trim().eq_ignore_ascii_case(name).then(|| value.trim())

@@ -111,19 +111,19 @@ use ot_domain::{
     PlanId, PlanIssueLink, PlanMessage, PlanPatch, PlanRun, PlanSort, PlanTag, ProjectAction,
     ProjectActionId, ProjectActionPatch, ProjectConfig, ProjectFolder, ProjectFolderId, ProjectId,
     ProjectPatch, PublishedRepository, PullRequestCapabilities, PullRequestDetail,
-    PullRequestFilter, PullRequestSearch, PullRequestSort, PullRequestSortOrder, PullRequestStack,
-    PullRequestViewId, PullRequestWrite, QuestionAnswers, QuestionAttachments, RemoteOwner,
-    RemoteRepository, Repository, RepositoryId, RepositoryPatch, RepositoryPullRequest,
-    RepositoryRule, RepositoryRuleId, ResolvedCheckout, ResolvedLoopCommands, ResolvedSetting,
-    RevertedPullRequest, ReviewGuide, ReviewVerdict, RuleSpec, RunId, RunMcpServer, RunSkill,
-    RunStatus, SavedPullRequestView, ScopedSetting, SearchResults, SearchSource, SessionId,
-    SettingInspection, SettingKey, SettingsScope, SkillCallEntry, SkillCallPath, SkillName,
-    SkillScope, SkillVisibility, StackActionResult, Task, TaskDraft, TaskId, TaskOutcomeSummary,
-    TaskPatch, TaskReviewComment, TaskReviewCommentId, TaskReviewRound, ThreadModeDefaults,
-    TurnEdit, UnixMillis, UsageConsent, UsageConsentKind, UsageModelPricing, UsagePrice,
-    UsageRange, UsageSource, UsageSourceId, ViewedFile, WebhookConfig, WebhookDelivery,
-    WorkArtifact, WorkSession, WorkStatus, WorkspaceImport, WorktreeCommandKind, WorktreeCommands,
-    WorktreeSettingsPatch,
+    PullRequestFilesPage, PullRequestFilter, PullRequestSearch, PullRequestSort,
+    PullRequestSortOrder, PullRequestStack, PullRequestViewId, PullRequestWrite, QuestionAnswers,
+    QuestionAttachments, RemoteOwner, RemoteRepository, Repository, RepositoryId, RepositoryPatch,
+    RepositoryPullRequest, RepositoryRule, RepositoryRuleId, ResolvedCheckout,
+    ResolvedLoopCommands, ResolvedSetting, RevertedPullRequest, ReviewGuide, ReviewVerdict,
+    RuleSpec, RunId, RunMcpServer, RunSkill, RunStatus, SavedPullRequestView, ScopedSetting,
+    SearchResults, SearchSource, SessionId, SettingInspection, SettingKey, SettingsScope,
+    SkillCallEntry, SkillCallPath, SkillName, SkillScope, SkillVisibility, StackActionResult, Task,
+    TaskDraft, TaskId, TaskOutcomeSummary, TaskPatch, TaskReviewComment, TaskReviewCommentId,
+    TaskReviewRound, ThreadModeDefaults, TurnEdit, UnixMillis, UsageConsent, UsageConsentKind,
+    UsageModelPricing, UsagePrice, UsageRange, UsageSource, UsageSourceId, ViewedFile,
+    WebhookConfig, WebhookDelivery, WorkArtifact, WorkSession, WorkStatus, WorkspaceImport,
+    WorktreeCommandKind, WorktreeCommands, WorktreeSettingsPatch,
 };
 use ot_domain::{AnsweredBy, CommandQuestion};
 pub use visual::RecordedVisual;
@@ -302,7 +302,10 @@ pub use skills::{
     SkillFolder, SkillFrontmatterField, SkillLineDifference, SkillSource,
 };
 pub use source_control::{ForgeAuth, ForgeRow, Resolved, SourceControlStatus, VcsRow, VcsState};
-pub use storage::{RetentionPreview, StorageReclaimed, StorageRetention, StorageUsage};
+pub use storage::{
+    RetentionPreview, StorageReclaimState, StorageReclaimed, StorageRetention, StorageSummary,
+    StorageUsage,
+};
 pub use system::{DaemonInfo, ModelCacheInfo, PairedDevices};
 pub use task_review::{TaskChanges, TaskCommit, TaskReview};
 pub use textgen::{
@@ -701,14 +704,21 @@ pub trait OtApi {
     #[method(name = "themes.clearDefault")]
     async fn themes_clear_default(&self) -> RpcResult<()>;
 
-    /// What the database, its WAL, the turn snapshots, the attachments and the automation-run
-    /// worktrees take on disk.
+    /// The sizes that are known at once (the database, its WAL, the turn snapshots, the
+    /// attachments), and where a Reclaim is. Ask `storage.usage` for the folders' sizes.
+    #[method(name = "storage.summary")]
+    async fn storage_summary(&self) -> RpcResult<StorageSummary>;
+
+    /// `storage.summary`'s sizes with those of the folders: the automation-run worktrees, the clone
+    /// cache, the logs and the captures. Measuring them has one time limit, past which a size is a
+    /// lower bound and says so, and calls made meanwhile share one measurement.
     #[method(name = "storage.usage")]
     async fn storage_usage(&self) -> RpcResult<StorageUsage>;
 
     /// Prune what is past its keeping, then checkpoint the WAL and `VACUUM` the database so the
     /// file shrinks. Refused (`INVALID`, with the reason) while a chat turn or plan run is active.
-    /// Local clients only.
+    /// Local clients only. It goes on when the caller stops waiting (`storage.summary` says how it
+    /// ended), and a call made meanwhile gets the same result.
     #[method(name = "storage.reclaim")]
     async fn storage_reclaim(&self) -> RpcResult<StorageReclaimed>;
 
@@ -4560,15 +4570,36 @@ pub trait OtApi {
     ) -> RpcResult<PullRequestSearch>;
 
     /// One pull request in full: branches, description, mergeability, reviewers, review threads,
-    /// conversation, checks, commits and files with their patches. Kept for 30 seconds, and
-    /// dropped when a write to it succeeds. `NOT_FOUND` for a number the forge does not have;
+    /// conversation, checks, commits and files with their patches. A part the forge did not give
+    /// is named in `missing` with why, and is unknown, not empty. Kept for 30 seconds unless a
+    /// part is missing, and dropped when a write to it succeeds. `NOT_FOUND` for a number the forge does not have;
     /// a forge that cannot be asked is `INVALID` with what to do. A read.
+    ///
+    /// The files take a request for every 100 of them, so at most 1000 are read and
+    /// `filesLeftOut` says when that is not all. With `files` false none are, and `changedFiles`
+    /// alone says how many there are: a page reads them with `pullRequests.files`.
     #[method(name = "pullRequests.get", param_kind = map)]
     async fn pull_requests_get(
         &self,
         repository_id: RepositoryId,
         number: u64,
+        files: Option<bool>,
     ) -> RpcResult<PullRequestDetail>;
+
+    /// One page of the files a pull request changes, with their patches, 100 at most. `next` in
+    /// the answer is the `cursor` for the page after. All pages are of one head commit
+    /// (`headSha`): when a push moved it since the cursor was given, the answer is the first page
+    /// of the new one with `restarted`, and the pages before it are to be dropped. `total` is how
+    /// many files there are when the forge says, and `incomplete` why no page follows although it
+    /// has more. Pages are kept for 30 seconds. A cursor that is none is `INVALID`, and so is a
+    /// page the forge did not give, with why: the same cursor asks for it again. A read.
+    #[method(name = "pullRequests.files", param_kind = map)]
+    async fn pull_requests_files(
+        &self,
+        repository_id: RepositoryId,
+        number: u64,
+        cursor: Option<String>,
+    ) -> RpcResult<PullRequestFilesPage>;
 
     /// What the repository's forge can write to a pull request, each with the reason when it
     /// cannot (a UI shows the action disabled with it). A read.

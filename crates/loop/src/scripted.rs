@@ -26,7 +26,9 @@
 //! **An asking turn** (plan 01a29438). The prompt `scripted-ask` asks to run [`ASK_COMMAND`],
 //! waits [`ASK_AGAIN_SECS`], asks again and stays running, so a sandbox has a permission card to
 //! answer and a second request for a saved rule to cover. Nothing runs either command.
-//! `scripted-push` asks once to run [`PUSH_COMMAND`], for the card that names a push's hooks.
+//! `scripted-ask-tall` replies at length, waits [`TALL_ASK_SECS`], asks to run a long script, and as long
+//! again after that asks a question with many options: cards taller than a small window.
+//! `scripted-ask-tall <NAME>` asks for that secret instead. `scripted-push` asks once to run [`PUSH_COMMAND`], for the card that names a push's hooks.
 //!
 //! **A turn that asks for secrets** (plan 01a2c5bb). The prompt `scripted-ask-secret <NAME> [<NAME>…]`
 //! calls the real `request_secret` of the turn's own `ot-mcp` for each name in turn, as an agent would:
@@ -50,6 +52,10 @@
 //!
 //! **A steps turn.** The prompt `scripted-steps` thinks, reads, runs a command that passes and one
 //! that fails, with text between them and a final reply: a turn with an activity line.
+//!
+//! **A tools turn.** The prompt `scripted-tools` reports a step of every kind and calls of tools with
+//! long, short and malformed names, keeps one MCP call in flight for [`TOOLS_CALL_SECS`], then asks to
+//! use an MCP tool and stays running.
 //!
 //! **A limited turn** (plan 01a29ab9). The prompt `scripted-limit <minutes>` stops on a `5h`
 //! usage limit that resets that many minutes from now; `scripted-limit unknown` on one that does
@@ -98,6 +104,36 @@ pub(crate) const ASK_PROMPT: &str = "scripted-ask";
 
 /// The command an asking turn asks to run, twice.
 pub(crate) const ASK_COMMAND: &str = "cargo test --workspace";
+
+/// What the prompt of a turn that asks with tall cards starts with, before a secret's name, if any.
+pub(crate) const ASK_TALL_PROMPT: &str = "scripted-ask-tall";
+
+/// How long such a turn waits before each of its requests, long enough to scroll its reply.
+pub(crate) const TALL_ASK_SECS: u32 = 10;
+
+/// The shell of a turn that asks with tall cards up to its first request: a long reply and the wait.
+fn tall_reply() -> String {
+    let reply: Vec<String> = (1..=14)
+        .map(|n| {
+            format!(
+                "**Finding {n}.** The migration touches a table that older builds still read, so the \
+                 order of its steps matters: what reads the old column has to go first."
+            )
+        })
+        .collect();
+    format!(
+        "printf '%s\n' {}; sleep {TALL_ASK_SECS}",
+        quoted(&format!("md {}", reply.join("\\n\\n")))
+    )
+}
+
+/// The script a turn with tall cards asks to run: one line per step.
+fn tall_command() -> String {
+    (1..=36)
+        .map(|n| format!("echo 'step {n}' && ./migrate.sh --step {n}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
 
 /// What the prompt of a turn that asks for secrets starts with, before their names.
 pub(crate) const ASK_SECRET_PREFIX: &str = "scripted-ask-secret ";
@@ -206,6 +242,27 @@ ran step-curl token: made-up-0001
 edit edit-1 Write {"file_path":"src/config.py","content":"x"}
 md Wrote to ada@example.com and grace@example.org from 192.0.2.44 and 2001:db8::8a2e:370:7334.\n\n- The key is sk-made-up-0123456789, the other one is sk-made**up98**76543210, and `npm_madeup0123456789` publishes.\n- It costs $1,250.00 a month, or 40 EUR a day.\n\n| Name | Value |\n|---|---|\n| Slack | xoxb-0000-madeup |\n| Google | AIza-madeup-0123 |\n| AWS | AKIAIOSFODNN7EXAMPLE |\n| GitHub | github_pat_madeup0123 |\n\n```python\napi_key="glpat-madeup-0123"\npassword = "hunter2"\nretries = 3\n```\n\nNothing else changed: 3 files, version 1.2.3, at 10:20:30.
 done
+"#;
+
+/// What a tools turn's prompt is.
+pub(crate) const TOOLS_PROMPT: &str = "scripted-tools";
+
+/// How long a tools turn's last call runs before the turn asks to use a tool.
+const TOOLS_CALL_SECS: u32 = 15;
+
+/// The steps a tools turn starts with: one of every kind, and tools named in each way agents name them.
+const TOOLS_LINES: &str = r#"session scripted-session
+think The plan names its run, so register that first.
+edit read-1 Read {"file_path":"crates/app-core/src/conversation/activity.rs"}
+edit tool-1 mcp__openthrottle__register_plan_run {"planId":"01a2d481-7c1e-7a90-b0f4-5d1c2e3f4a5b","machineName":"studio"}
+edit search-1 Grep {"pattern":"act-kind"}
+edit tool-2 mcp__claude_ai_Linear_Workspace__list_issue_comments_with_attachments {"issue":"OT-1234 Tool calls: names overlap the next column"}
+edit edit-1 Edit {"file_path":"src/lib.rs","old_string":"a","new_string":"b"}
+edit web-1 WebFetch {"url":"https://example.com/docs"}
+edit tool-3 TodoWrite {"note":"three things left"}
+edit tool-4 mcp__malformed {}
+run run-1 cargo test -p notes
+ran run-1 ok
 "#;
 
 /// What an edits turn's prompt is.
@@ -352,8 +409,8 @@ fn open_each(server: &str, tool: &str, argument: &str, values: &[&str]) -> Strin
 }
 
 /// The shell of a turn that asks for each of `names` with `server`'s `request_secret` (see the module
-/// docs). The server answers a call at a time, over two pipes.
-fn ask_secrets(server: &str, names: &[&str]) -> String {
+/// docs), after running `first`. The server answers a call at a time, over two pipes.
+fn ask_secrets(server: &str, names: &[&str], first: &str) -> String {
     let message = |value: serde_json::Value| quoted(&value.to_string());
     let initialize = message(serde_json::json!({
         "jsonrpc": "2.0", "id": 1, "method": "initialize",
@@ -400,6 +457,7 @@ ask() {{
   done
 }}
 printf 'session {SESSION}\n'
+{first}
 printf '%s\n' {initialize} >&3; answer; printf '%s\n' {initialized} >&3
 {asks}
 exec 3>&-
@@ -541,14 +599,41 @@ impl AgentDriver for ScriptedDriver {
                 env: Vec::new(),
             });
         }
-        if let Some(names) = request.prompt.trim().strip_prefix(ASK_SECRET_PREFIX) {
+        if request.prompt.trim() == ASK_TALL_PROMPT {
+            return Ok(CommandSpec {
+                program: "/bin/sh".into(),
+                args: vec![
+                    "-c".into(),
+                    format!(
+                        "printf 'session {SESSION}\\n'; {}; printf 'asktall ask-1\\n'; \
+                         sleep {TALL_ASK_SECS}; printf 'questiontall question-1\\n'; \
+                         sleep {BROWSE_HOLD_SECS}; printf 'done\\n'",
+                        tall_reply()
+                    )
+                    .into(),
+                ],
+                cwd: request.cwd.clone(),
+                env: Vec::new(),
+            });
+        }
+        let prompt = request.prompt.trim();
+        let tall = prompt.strip_prefix(ASK_TALL_PROMPT);
+        if let Some(names) = tall.or_else(|| prompt.strip_prefix(ASK_SECRET_PREFIX)) {
             let server = server_where(request, |name, _| name == "openthrottle").ok_or(
                 "a scripted turn that asks for secrets needs OpenThrottle's own MCP server",
             )?;
             let names: Vec<&str> = names.split_whitespace().collect();
             return Ok(CommandSpec {
                 program: "/bin/sh".into(),
-                args: vec!["-c".into(), ask_secrets(&server, &names).into()],
+                args: vec![
+                    "-c".into(),
+                    ask_secrets(
+                        &server,
+                        &names,
+                        &tall.map_or_else(|| ":".to_owned(), |_| tall_reply()),
+                    )
+                    .into(),
+                ],
                 cwd: request.cwd.clone(),
                 env: Vec::new(),
             });
@@ -721,6 +806,22 @@ impl AgentDriver for ScriptedDriver {
                         "mkdir -p src; printf '%s' {} > {SECRETS_FILE}; printf '%s' {}",
                         quoted(SECRETS_FILE_TEXT),
                         quoted(SECRETS_LINES)
+                    )
+                    .into(),
+                ],
+                cwd: request.cwd.clone(),
+                env: Vec::new(),
+            });
+        }
+        if request.prompt.trim() == TOOLS_PROMPT {
+            return Ok(CommandSpec {
+                program: "/bin/sh".into(),
+                args: vec![
+                    "-c".into(),
+                    format!(
+                        "printf '%s' {}; printf 'using tool-5\\n'; sleep {TOOLS_CALL_SECS}; \
+                         printf 'asktool ask-1\\n'; sleep {BROWSE_HOLD_SECS}; printf 'done\\n'",
+                        quoted(TOOLS_LINES)
                     )
                     .into(),
                 ],
@@ -952,12 +1053,28 @@ impl Decoder for ScriptedDecoder {
                 output: "Shown.".to_owned(),
                 is_error: false,
             }],
-            Some("ask") => vec![AgentEvent::PermissionRequested {
+            Some(verb @ ("ask" | "asktall")) => vec![AgentEvent::PermissionRequested {
                 request_id: words.next().unwrap_or_default().to_owned(),
                 tool: "Bash".to_owned(),
-                input: serde_json::json!({ "command": ASK_COMMAND }),
+                input: serde_json::json!({
+                    "command": if verb == "ask" { ASK_COMMAND.to_owned() } else { tall_command() }
+                }),
                 tool_use_id: None,
                 description: Some("Run the tests".to_owned()),
+                blocked_path: None,
+            }],
+            // A call of an MCP tool that stays in flight, and a request to use one.
+            Some("using") => vec![AgentEvent::ToolCall {
+                id: words.next().unwrap_or_default().to_owned(),
+                name: "mcp__openthrottle__get_plan_context".to_owned(),
+                input: serde_json::json!({ "planId": "01a2d481" }),
+            }],
+            Some("asktool") => vec![AgentEvent::PermissionRequested {
+                request_id: words.next().unwrap_or_default().to_owned(),
+                tool: "mcp__openthrottle__settle_plan_run".to_owned(),
+                input: serde_json::json!({ "planId": "01a2d481", "status": "COMPLETED" }),
+                tool_use_id: None,
+                description: None,
                 blocked_path: None,
             }],
             Some("push") => vec![AgentEvent::PermissionRequested {
@@ -979,6 +1096,29 @@ impl Decoder for ScriptedDecoder {
                         })
                         .to_vec(),
                     multi_select: false,
+                }];
+                vec![AgentEvent::QuestionAsked {
+                    request_id: words.next().unwrap_or_default().to_owned(),
+                    input: serde_json::json!({ "questions": questions }),
+                    questions,
+                    tool_use_id: None,
+                }]
+            }
+            Some("questiontall") => {
+                let questions = vec![Question {
+                    question: "Which step should run first?".to_owned(),
+                    header: Some("Order".to_owned()),
+                    options: (1..=9)
+                        .map(|n| QuestionOption {
+                            label: format!("Step {n}"),
+                            description: Some(format!(
+                                "Runs step {n} before the others, then goes on in the usual order \
+                                 and stops at the first one that fails, so the table is never half \
+                                 migrated."
+                            )),
+                        })
+                        .collect(),
+                    multi_select: true,
                 }];
                 vec![AgentEvent::QuestionAsked {
                     request_id: words.next().unwrap_or_default().to_owned(),

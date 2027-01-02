@@ -13,10 +13,10 @@ use ot_api::ApiError;
 use ot_api::domain::{
     DraftReviewComment, DraftReviewCommentId, MergeMethod, MergeRequest, NewDraftReviewComment,
     PullRequestCapabilities, PullRequestDetail, PullRequestFilter, PullRequestMergeability,
-    PullRequestSort, PullRequestSortOrder, PullRequestStack, PullRequestViewId, PullRequestWrite,
-    RepositoryId, RepositoryPullRequest, RepositoryPullRequestState, ReviewLineComment,
-    ReviewSubmission, ReviewVerdict, SavedPullRequestView, StackActionResult, StackLayerResult,
-    StackLayerStatus, UnixMillis, ViewedFile, propose_merge_message,
+    PullRequestPart, PullRequestSort, PullRequestSortOrder, PullRequestStack, PullRequestViewId,
+    PullRequestWrite, RepositoryId, RepositoryPullRequest, RepositoryPullRequestState,
+    ReviewLineComment, ReviewSubmission, ReviewVerdict, SavedPullRequestView, StackActionResult,
+    StackLayerResult, StackLayerStatus, UnixMillis, ViewedFile, propose_merge_message,
 };
 use ot_issues::{IssueError, PullRequestForge};
 use tokio_util::sync::CancellationToken;
@@ -113,6 +113,18 @@ impl PullRequestDetailCache {
     fn drop_one(&self, key: (RepositoryId, u64)) {
         self.map().remove(&key);
     }
+
+    /// Forget an answer whose head commit is not `head`.
+    pub(crate) fn drop_unless_at(&self, key: (RepositoryId, u64), head: &str) {
+        let mut map = self.map();
+        let old = map
+            .get(&key)
+            .and_then(|(_, detail)| detail.head.as_ref()?.sha.as_deref())
+            .is_some_and(|kept| kept != head);
+        if old {
+            map.remove(&key);
+        }
+    }
 }
 
 impl PullRequestCache {
@@ -147,6 +159,42 @@ fn finish_stack(
         });
     }
     StackActionResult { layers, stopped_at }
+}
+
+/// What the text model is told of the pull request `detail` that is being reverted.
+fn revert_summary(detail: &PullRequestDetail) -> String {
+    let files: Vec<&str> = detail.files.iter().map(|f| f.path.as_str()).collect();
+    let undoes = match (files.is_empty(), detail.diff_missing()) {
+        (true, Some(why)) => {
+            format!("Which files it changes could not be read ({why}): do not say it changes none.")
+        }
+        (false, Some(why)) => format!(
+            "The revert undoes these files: {}. Their diff could not be read ({why}).",
+            files.join(", ")
+        ),
+        (_, None) => format!("The revert undoes these files: {}.", files.join(", ")),
+    };
+    let undoes = match &detail.files_left_out {
+        Some(why) => format!("It changes more files than are named here ({why}). {undoes}"),
+        None => undoes,
+    };
+    format!(
+        "Revert pull request #{} \"{}\", which is already merged. {undoes}\n\nThe original description:\n{}",
+        detail.number,
+        detail.title,
+        detail.description.as_deref().unwrap_or("(none)"),
+    )
+}
+
+/// Why a stack action must not merge `detail` by itself, if it must not: nobody looks at a layer
+/// before it lands, so what could not be read stops it.
+fn unread_layer(detail: &PullRequestDetail) -> Option<String> {
+    let mut unread = detail.unread_before_merge();
+    // The commit message is written from them.
+    if detail.missing_reason(PullRequestPart::Commits).is_some() {
+        unread.push(PullRequestPart::Commits);
+    }
+    (!unread.is_empty()).then(|| format!("{} could not be read", PullRequestPart::labels(&unread)))
 }
 
 impl Service {
@@ -206,15 +254,55 @@ impl Service {
         Ok(found)
     }
 
+    /// One pull request without its files: `changed_files` says how many it has, and
+    /// [`Self::pull_request_in_full`] reads them too.
     pub(crate) async fn pull_requests_get(
         &self,
         repository_id: RepositoryId,
         number: u64,
     ) -> RpcResult<PullRequestDetail> {
-        let key = (repository_id, number);
-        if let Some(kept) = self.pull_request_details.fresh(key, self.now()) {
-            return Ok(kept);
+        // An answer with a part missing is never given twice: whoever asks again wants the part.
+        match self.kept_pull_request(repository_id, number) {
+            Some(kept) if kept.missing.is_empty() => Ok(kept),
+            _ => self.read_pull_request(repository_id, number).await,
         }
+    }
+
+    /// As [`Self::pull_requests_get`] for otd's own look at what the page just read: a part that
+    /// was missing then is not asked for again.
+    async fn pull_request_as_read(
+        &self,
+        repository_id: RepositoryId,
+        number: u64,
+    ) -> RpcResult<PullRequestDetail> {
+        match self.kept_pull_request(repository_id, number) {
+            Some(kept) => Ok(kept),
+            None => self.read_pull_request(repository_id, number).await,
+        }
+    }
+
+    /// Forget what was read of one pull request: a write, or a push, changed it.
+    fn forget_pull_request(&self, repository_id: RepositoryId, number: u64) {
+        let key = (repository_id, number);
+        self.pull_request_details.drop_one(key);
+        self.pull_request_files.drop_one(key);
+    }
+
+    fn kept_pull_request(
+        &self,
+        repository_id: RepositoryId,
+        number: u64,
+    ) -> Option<PullRequestDetail> {
+        self.pull_request_details
+            .fresh((repository_id, number), self.now())
+    }
+
+    async fn read_pull_request(
+        &self,
+        repository_id: RepositoryId,
+        number: u64,
+    ) -> RpcResult<PullRequestDetail> {
+        let key = (repository_id, number);
         let source = self.pull_request_forge(repository_id).await?;
         let detail = source
             .pull_request_detail(number, &CancellationToken::new())
@@ -235,6 +323,9 @@ impl Service {
                 .flatten();
         }
         self.pull_request_details.keep(key, self.now(), &detail);
+        if let Some(head) = detail.head.as_ref().and_then(|head| head.sha.as_deref()) {
+            self.pull_request_files.drop_unless_at(key, head);
+        }
         Ok(detail)
     }
 
@@ -252,18 +343,22 @@ impl Service {
             return Err(ApiError::Invalid(reason.clone()).into());
         }
         // Read fresh: a revert only makes sense of what is merged now.
-        self.pull_request_details.drop_one((repository_id, number));
-        let detail = self.pull_requests_get(repository_id, number).await?;
+        self.forget_pull_request(repository_id, number);
+        let mut detail = self.pull_requests_get(repository_id, number).await?;
         if detail.state != RepositoryPullRequestState::Merged {
             return Err(
                 ApiError::Invalid("only a merged pull request can be reverted".to_owned()).into(),
             );
         }
+        // Only the text model is told of the files.
+        if self.textgen_settings.textgen.generator().is_some() {
+            detail = self.pull_request_in_full(repository_id, number).await?;
+        }
         let (title, body) = self.revert_text(&detail).await;
         let made = source
             .revert_pull_request(number, &title, &body, &CancellationToken::new())
             .await;
-        self.pull_request_details.drop_one((repository_id, number));
+        self.forget_pull_request(repository_id, number);
         self.pull_requests.drop_repository(repository_id);
         made.map_err(detail_error)
     }
@@ -316,14 +411,7 @@ impl Service {
         if textgen.generator().is_none() {
             return fallback;
         }
-        let files: Vec<&str> = detail.files.iter().map(|f| f.path.as_str()).collect();
-        let summary = format!(
-            "Revert pull request #{} \"{}\", which is already merged. The revert undoes these files: {}.\n\nThe original description:\n{}",
-            detail.number,
-            detail.title,
-            files.join(", "),
-            detail.description.as_deref().unwrap_or("(none)"),
-        );
+        let summary = revert_summary(detail);
         let context = ot_textgen::TextContext::new(format!("Revert \"{}\"", detail.title))
             .with_details(summary);
         match textgen
@@ -434,7 +522,7 @@ impl Service {
         repository_id: RepositoryId,
         number: u64,
     ) {
-        let url = match self.pull_requests_get(repository_id, number).await {
+        let url = match self.pull_request_as_read(repository_id, number).await {
             Ok(detail) if !detail.url.trim().is_empty() => detail.url,
             Ok(_) => return,
             Err(err) => {
@@ -523,6 +611,7 @@ impl Service {
             .write_pull_request(number, &write, &CancellationToken::new())
             .await;
         // A write that failed half way may still have changed the pull request.
+        // The files are of a commit: reading the details again drops them when it is another.
         self.pull_request_details.drop_one((repository_id, number));
         self.pull_requests.drop_repository(repository_id);
         done.map_err(detail_error)
@@ -604,8 +693,7 @@ impl Service {
                 detail: Some(why),
                 files: Vec::new(),
             };
-            let key = (repository_id, layer.number);
-            self.pull_request_details.drop_one(key);
+            self.forget_pull_request(repository_id, layer.number);
             let detail = match self.pull_requests_get(repository_id, layer.number).await {
                 Ok(detail) => detail,
                 Err(err) => {
@@ -624,7 +712,7 @@ impl Service {
                     detail.base.as_ref().map_or("its base", |b| b.name.as_str())
                 ))
             } else {
-                None
+                unread_layer(&detail)
             };
             if let Some(why) = refusal {
                 layers.push(stop(
@@ -702,7 +790,7 @@ impl Service {
             let done = source
                 .write_pull_request(layer.number, &PullRequestWrite::Merge(request), &cancel)
                 .await;
-            self.pull_request_details.drop_one(key);
+            self.forget_pull_request(repository_id, layer.number);
             self.pull_requests.drop_repository(repository_id);
             match done {
                 Ok(()) => layers.push(StackLayerResult {
@@ -765,8 +853,7 @@ impl Service {
         .await;
         // The branches moved, so what was read of them is stale.
         for layer in &stack.layers {
-            self.pull_request_details
-                .drop_one((repository_id, layer.number));
+            self.forget_pull_request(repository_id, layer.number);
         }
         self.pull_requests.drop_repository(repository_id);
         let mut stopped_at = None;
@@ -847,7 +934,7 @@ impl Service {
         // A draft written at an earlier head commit is outdated: it stays, unsent, for the user
         // to read and delete, since its line may have moved or changed.
         let head = self
-            .pull_requests_get(repository_id, number)
+            .pull_request_as_read(repository_id, number)
             .await
             .ok()
             .and_then(|detail| detail.head.and_then(|head| head.sha));
@@ -983,8 +1070,9 @@ impl Service {
 
     /// The files marked viewed. A mark whose file a push changed since is dropped (the file
     /// reopens). On a forge that keeps the mark itself (GitHub) its state wins both ways: a file
-    /// marked on github.com is viewed here, one unmarked there is not. If the forge or the pull
-    /// request cannot be read, the local marks are returned as they are.
+    /// marked on github.com is viewed here, one unmarked there is not. If the forge, the pull
+    /// request or its diff cannot be read, the local marks are kept as they are, and so is the mark
+    /// of a file past the 1000 that are read.
     pub(crate) async fn pull_requests_viewed(
         &self,
         repository_id: RepositoryId,
@@ -995,15 +1083,6 @@ impl Service {
             .list_pull_request_viewed_files(repository_id, number)
             .await
             .map_err(store_error)?;
-        let Ok(detail) = self.pull_requests_get(repository_id, number).await else {
-            return Ok(local);
-        };
-        let head = detail.head.as_ref().and_then(|head| head.sha.as_deref());
-        let hashes: std::collections::BTreeMap<&str, String> = detail
-            .files
-            .iter()
-            .map(|file| (file.path.as_str(), file.viewed_hash(head)))
-            .collect();
         let remote = match self.pull_request_forge(repository_id).await {
             Ok(source) => source
                 .remote_viewed_files(number, &CancellationToken::new())
@@ -1012,6 +1091,22 @@ impl Service {
                 .flatten(),
             Err(_) => None,
         };
+        // Every file is read to tell what changed, which nobody needs when nothing is marked.
+        if local.is_empty() && !remote.iter().flatten().any(|file| file.viewed) {
+            return Ok(local);
+        }
+        let read = self
+            .all_pull_request_files(repository_id, number, true)
+            .await;
+        let Ok(all) = read else {
+            return Ok(local);
+        };
+        let head = all.head_sha.as_deref();
+        let hashes: std::collections::BTreeMap<&str, String> = all
+            .files
+            .iter()
+            .map(|file| (file.path.as_str(), file.viewed_hash(head)))
+            .collect();
         let mut kept = Vec::new();
         for mark in local {
             let current = hashes.get(mark.path.as_str());
@@ -1019,7 +1114,10 @@ impl Service {
                 .as_ref()
                 .and_then(|files| files.iter().find(|f| f.path == mark.path))
                 .map(|f| f.viewed);
-            let holds = current.is_none_or(|hash| *hash == mark.hash) && remote_says != Some(false);
+            // Without the diff nothing says that a file changed.
+            let unchanged =
+                all.diff_missing.is_some() || current.is_none_or(|hash| *hash == mark.hash);
+            let holds = unchanged && remote_says != Some(false);
             if holds {
                 kept.push(mark);
             } else {
@@ -1096,7 +1194,7 @@ impl Service {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::Arc;
 
     use jsonrpsee::core::params::ObjectParams;
@@ -1788,6 +1886,124 @@ mod tests {
         .await;
         assert!(again.is_err());
         Ok(())
+    }
+
+    const TOO_LARGE: &str =
+        "HTTP 406: the diff exceeded the maximum number of files (300). PullRequest.diff too_large";
+
+    /// The fake forge of a daemon in `dir`, and pull request 15 of its one repository.
+    pub(crate) async fn fake_service(
+        dir: &tempfile::TempDir,
+    ) -> anyhow::Result<(Service, Arc<ot_issues::FakeTracker>, RepositoryId)> {
+        let config = Config {
+            model_dir: dir.path().join("no-model"),
+            secrets: Some(Arc::new(MemorySecretStore::new()) as Arc<dyn SecretStore>),
+            forge: crate::ForgeChoice::Fake(None),
+            run_scheduler: false,
+            ..Config::default()
+        };
+        let service = Service::open(&dir.path().join("otd.db"), config).await?;
+        let fake = service.issues.fake_tracker().cloned();
+        let repository = service
+            .store()
+            .register_repository(ot_api::domain::NewRepository {
+                name: "app".to_owned(),
+                remote_url: Some("https://github.com/acme/app".to_owned()),
+                ..ot_api::domain::NewRepository::default()
+            })
+            .await?;
+        let fake = fake.ok_or_else(|| anyhow::anyhow!("no fake forge"))?;
+        Ok((service, fake, repository.id))
+    }
+
+    #[tokio::test]
+    async fn a_missing_diff_is_asked_for_again_and_drops_no_viewed_mark() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (service, fake, app) = fake_service(&dir).await?;
+        let whole = service.pull_request_in_full(app, 15).await?;
+        let file = &whole.files[0];
+        let hash = file.viewed_hash(whole.head.as_ref().and_then(|h| h.sha.as_deref()));
+        service
+            .pull_requests_mark_viewed(app, 15, file.path.clone(), hash.clone())
+            .await?;
+        service.forget_pull_request(app, 15);
+
+        fake.fail_pull_request_part(PullRequestPart::Diff, Some(TOO_LARGE));
+        let refused = service.pull_request_in_full(app, 15).await?;
+        assert_eq!(
+            refused.diff_missing(),
+            Some("This pull request changes too many files for GitHub to send its diff")
+        );
+        assert_eq!(refused.files.len(), whole.files.len());
+        assert_eq!(refused.checks, whole.checks);
+        // otd's own look at it asks the forge nothing more, and the file is not taken for changed.
+        let reads = fake.pull_request_details_read();
+        let viewed = service.pull_requests_viewed(app, 15).await?;
+        assert_eq!(fake.pull_request_details_read(), reads);
+        assert_eq!(viewed.len(), 1);
+        assert_eq!(viewed[0].hash, hash);
+
+        // A guide is not written over a change taken for empty.
+        let guide = service.pull_requests_generate_guide(app, 15).await;
+        let why = guide.err().map(|err| err.message().to_owned());
+        assert!(
+            why.as_deref()
+                .is_some_and(|why| why.contains("the diff could not be read")),
+            "{why:?}"
+        );
+
+        // Try again, at once: the forge is asked, and the whole answer is kept.
+        fake.fail_pull_request_part(PullRequestPart::Diff, None);
+        assert_eq!(service.pull_request_in_full(app, 15).await?, whole);
+        let reads = fake.pull_request_details_read();
+        service.pull_request_in_full(app, 15).await?;
+        assert_eq!(fake.pull_request_details_read(), reads);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_stack_is_not_merged_past_checks_that_could_not_be_read() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (service, fake, app) = fake_service(&dir).await?;
+        // A diff nobody merging by itself reads does not stop it.
+        fake.fail_pull_request_part(PullRequestPart::Diff, Some(TOO_LARGE));
+        fake.fail_pull_request_part(PullRequestPart::Checks, Some("HTTP 502"));
+        let done = service
+            .pull_requests_merge_stack(app, 14, None, true)
+            .await?;
+        assert_eq!(done.stopped_at, Some(15));
+        assert_eq!(
+            done.layers[0].detail.as_deref(),
+            Some("#15 was not merged: the checks could not be read")
+        );
+        assert!(fake.pull_request_writes().is_empty());
+
+        let mut detail = service.pull_request_in_full(app, 15).await?;
+        detail
+            .missing
+            .retain(|missing| missing.part == PullRequestPart::Diff);
+        assert_eq!(unread_layer(&detail), None);
+        detail.mark_missing(PullRequestPart::Commits, "why");
+        assert!(unread_layer(&detail).is_some_and(|why| why.contains("the commits")));
+        Ok(())
+    }
+
+    #[test]
+    fn a_revert_says_what_of_the_change_could_not_be_read() {
+        let mut detail = PullRequestDetail {
+            number: 3,
+            files: vec![ot_api::domain::PullRequestFile {
+                path: "a.rs".to_owned(),
+                ..ot_api::domain::PullRequestFile::default()
+            }],
+            ..PullRequestDetail::default()
+        };
+        assert!(!revert_summary(&detail).contains("could not be read"));
+        detail.mark_missing(PullRequestPart::Diff, "why");
+        let text = revert_summary(&detail);
+        assert!(text.contains("a.rs") && text.contains("diff could not be read (why)"));
+        detail.mark_missing(PullRequestPart::Files, "why");
+        assert!(revert_summary(&detail).contains("Which files it changes could not be read"));
     }
 
     #[tokio::test]

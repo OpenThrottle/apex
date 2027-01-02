@@ -90,18 +90,7 @@
     ]
    }
   ],
-  "files": [
-   {
-    "path": "src/lib.rs",
-    "additions": 2,
-    "deletions": 1
-   },
-   {
-    "path": "README.md",
-    "additions": 1,
-    "deletions": 0
-   }
-  ]
+  "changedFiles": 2
  },
  "threads": {
   "data": {

@@ -7,7 +7,8 @@ use std::time::Duration;
 
 use jsonrpsee::core::RpcResult;
 use ot_api::domain::{
-    ChatAccess, ChatId, PermissionAnswer, PullRequestWrite, RepositoryId, TurnStatus,
+    ChatAccess, ChatId, PermissionAnswer, PullRequestPart, PullRequestWrite, RepositoryId,
+    TurnStatus,
 };
 use ot_api::{AgentPullRequestWrite, ApiError};
 use serde_json::json;
@@ -96,9 +97,28 @@ impl Service {
         };
         let detail = self.pull_requests_get(repository_id, number).await.ok();
         let title = detail.as_ref().map_or("", |detail| detail.title.as_str());
-        let description = format!("Merge pull request #{number} {title}")
+        let mut description = format!("Merge pull request #{number} {title}")
             .trim()
             .to_owned();
+        // The user decides on this card: what could not be read is said, not taken for empty.
+        let diff = self
+            .unread_files(repository_id, number)
+            .await
+            .filter(|_| detail.is_some());
+        let unread: Vec<_> = diff
+            .into_iter()
+            .chain(
+                detail
+                    .iter()
+                    .flat_map(|detail| detail.missing.iter().map(|missing| missing.part)),
+            )
+            .collect();
+        if !unread.is_empty() {
+            description.push_str(&format!(
+                " (could not be read: {})",
+                PullRequestPart::labels(&unread)
+            ));
+        }
         let request_id = format!("merge-pr-{}", ot_api::domain::UnixMillis::now().0);
         self.store
             .record_permission_request(

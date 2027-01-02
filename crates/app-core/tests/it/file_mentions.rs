@@ -161,6 +161,7 @@ fn checkout(view: &ComposerView, label: &str) -> anyhow::Result<CheckoutId> {
     view.target_groups
         .iter()
         .flat_map(|g| &g.choices)
+        .chain(&view.picked_targets)
         .find(|c| c.label == label)
         .ok_or_else(|| anyhow::anyhow!("no checkout {label}"))?
         .id

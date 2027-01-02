@@ -10,6 +10,31 @@ use ot_app_core::commander::HighlightRange;
 use ot_app_core::picker::{ChipColorView, PickerRowView};
 
 use crate::commander::Highlighted;
+use crate::common::Icon;
+use crate::thread_find::ICON_SEARCH;
+
+/// Where a placed picker opens when there is room on both sides of its button.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PickerPlace {
+    Above,
+    Below,
+    /// Below, with the right edges lined up.
+    BelowEnd,
+}
+
+/// The open picker that is a sheet on a phone.
+const SHEET: &str = ".popover[data-sheet]";
+
+/// Gives the open sheet picker's search the keyboard back, when what had it is gone (a ticked row
+/// moves); on a touch screen the picker itself gets it.
+pub(crate) fn refocus() {
+    document::eval(&format!(
+        "requestAnimationFrame(() => requestAnimationFrame(() => {{
+           const panel = document.querySelector('{SHEET}');
+           if (panel) (window.__otCoarse?.() ? panel : panel.querySelector('input[type=search]') || panel).focus({{ preventScroll: true }});
+         }}));"
+    ));
+}
 
 /// The backdrop and popover of a picker. `children` are the body under the search field.
 ///
@@ -22,7 +47,7 @@ pub(crate) fn PickerShell(
     label: String,
     /// Extra classes for the popover (`target-picker`, `issue-picker down`).
     class: String,
-    heading: String,
+    heading: Option<String>,
     caption: Option<String>,
     query: String,
     placeholder: String,
@@ -32,20 +57,50 @@ pub(crate) fn PickerShell(
     on_type: EventHandler<()>,
     on_query: EventHandler<String>,
     enter_toggles: bool,
-    /// Keep the popover on screen: it flips to the side with room and shrinks to fit.
+    /// Open it from its button and keep it on screen (`popover_place.rs`).
     #[props(default)]
-    place: bool,
+    place: Option<PickerPlace>,
+    /// How many are picked ("2 of 4"), at the end of the search field, which then has an icon too.
+    counter: Option<String>,
+    /// On a phone it is a bottom sheet and a touch screen gets its larger rows (`data-sheet` in
+    /// `popover_place.rs`), and there the search does not take the keyboard as it opens.
+    #[props(default)]
+    sheet: bool,
     children: Element,
 ) -> Element {
     // Space toggles only after an arrow key moved the highlight; until then it types.
     let mut armed = use_signal(|| false);
+    let search = rsx! {
+        input {
+            class: if counter.is_some() { "picker-search-field" } else { "field target-search" },
+            r#type: if sheet { "search" } else { "text" },
+            placeholder: "{placeholder}",
+            aria_label: "{placeholder}",
+            spellcheck: "false",
+            autocomplete: "off",
+            // Uncontrolled: the view lags typing by a frame, and re-setting the value would move the caret.
+            initial_value: "{query}",
+            onmounted: move |e| async move {
+                if !sheet {
+                    let _ = e.set_focus(true).await;
+                }
+            },
+            oninput: move |e| on_query.call(e.value()),
+        }
+    };
     rsx! {
         div { class: "menu-backdrop", onclick: move |_| on_close.call(()) }
         div {
             class: "popover {class}",
-            "data-place": place.then_some("anchor"),
+            "data-place": place.map(|_| "anchor"),
+            "data-prefer": place.filter(|p| *p != PickerPlace::Above).map(|_| "bottom"),
+            "data-align": place.filter(|p| *p == PickerPlace::BelowEnd).map(|_| "end"),
+            "data-sheet": sheet.then_some(""),
+            tabindex: sheet.then_some("-1"),
             onmounted: move |_| {
-                if place {
+                if sheet {
+                    crate::popover_place::open_panel(SHEET);
+                } else if place.is_some() {
                     crate::popover_place::place_anchored();
                 }
             },
@@ -83,23 +138,23 @@ pub(crate) fn PickerShell(
                 armed.set(true);
                 on_move.call(step);
             },
-            h3 { class: "h2", "{heading}" }
+            if sheet {
+                div { class: "model-grip", aria_hidden: "true" }
+            }
+            if let Some(heading) = &heading {
+                h3 { class: "h2", "{heading}" }
+            }
             if let Some(caption) = &caption {
                 div { class: "caption", "{caption}" }
             }
-            input {
-                class: "field target-search",
-                r#type: "text",
-                placeholder: "{placeholder}",
-                aria_label: "{placeholder}",
-                spellcheck: "false",
-                autocomplete: "off",
-                // Uncontrolled: the view lags typing by a frame, and re-setting the value would move the caret.
-                initial_value: "{query}",
-                onmounted: move |e| async move {
-                    let _ = e.set_focus(true).await;
-                },
-                oninput: move |e| on_query.call(e.value()),
+            if let Some(counter) = &counter {
+                div { class: "picker-search",
+                    Icon { d: ICON_SEARCH }
+                    {search}
+                    span { class: "picker-count", role: "status", "{counter}" }
+                }
+            } else {
+                {search}
             }
             {children}
         }
@@ -125,22 +180,27 @@ pub(crate) fn PickerRow(
     /// Hover text for the whole row.
     tooltip: Option<String>,
     badges: Option<Element>,
+    /// Extra classes for the row.
+    #[props(default)]
+    class: String,
+    /// What a screen reader calls the checkbox, when the drawn text is in pieces.
+    input_label: Option<String>,
+    /// Drawn in place of `title` and of `subtitle`.
+    title_view: Option<Element>,
+    subtitle_view: Option<Element>,
     trailing: Option<Element>,
     ontoggle: EventHandler<String>,
 ) -> Element {
-    let class = if highlighted {
-        "target-row highlighted"
-    } else {
-        "target-row"
-    };
+    let highlighted = if highlighted { " highlighted" } else { "" };
     let kind = if single { "radio" } else { "checkbox" };
     rsx! {
-        div { class: "{class}", title: tooltip.clone().unwrap_or_default(),
+        div { class: "target-row{highlighted} {class}", title: tooltip.clone().unwrap_or_default(),
             label { class: "target-label",
                 input {
                     r#type: "{kind}",
                     checked,
                     disabled,
+                    aria_label: input_label,
                     onchange: move |_| ontoggle.call(id.clone()),
                 }
                 if let Some(url) = &avatar_url {
@@ -157,11 +217,17 @@ pub(crate) fn PickerRow(
                 span { class: "target-text",
                     span { class: "target-name",
                         span { class: "target-display",
-                            Highlighted { text: title.clone(), ranges: title_highlights.clone() }
+                            if let Some(view) = title_view {
+                                {view}
+                            } else {
+                                Highlighted { text: title.clone(), ranges: title_highlights.clone() }
+                            }
                         }
                         {badges}
                     }
-                    if let Some(subtitle) = &subtitle {
+                    if let Some(view) = subtitle_view {
+                        span { class: "caption", {view} }
+                    } else if let Some(subtitle) = &subtitle {
                         span { class: "caption",
                             Highlighted { text: subtitle.clone(), ranges: subtitle_highlights.clone() }
                         }
