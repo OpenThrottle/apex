@@ -101,7 +101,7 @@ impl Service {
         let inner = self.power_state.inner();
         WakeSetting {
             enabled: inner.saved.enabled,
-            supported: self.config.power.supported(),
+            supported: self.config.power.can_wake(),
             next_wake_at: inner.next_wake.map(UnixMillis),
             error: inner.error.clone(),
         }
@@ -113,7 +113,7 @@ impl Service {
         update: WakeSettingUpdate,
     ) -> Result<WakeSetting, ApiError> {
         if let Some(enabled) = update.enabled {
-            if enabled && !self.config.power.supported() {
+            if enabled && !self.config.power.can_wake() {
                 return Err(ApiError::Invalid(
                     "waking the Mac for automation runs is only supported on macOS".to_owned(),
                 ));
@@ -170,7 +170,8 @@ impl Service {
         let wake = target.map(|at| at - WAKE_LEAD_MS).filter(|at| *at > now.0);
 
         let mut inner = self.power_state.inner();
-        if inner.requested != Some(wake) {
+        // Where no wake can be scheduled there is none to cancel either.
+        if self.config.power.can_wake() && inner.requested != Some(wake) {
             inner.requested = Some(wake);
             match self.config.power.set_wake(wake) {
                 Ok(()) => {
@@ -195,7 +196,9 @@ impl Service {
             if inner.hold.is_none() {
                 match self.config.power.keep_awake("OpenThrottle automation run") {
                     Ok(hold) => inner.hold = Some(hold),
-                    Err(err) => tracing::warn!(%err, "could not keep the Mac awake for a run"),
+                    Err(err) => {
+                        tracing::warn!(%err, "could not keep this computer awake for a run")
+                    }
                 }
             }
         } else {

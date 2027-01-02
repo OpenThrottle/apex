@@ -21,7 +21,7 @@ const FAST: Timing = Timing {
 
 /// A daemon whose `HOME` is an empty folder, so the shell reads none of the user's startup files.
 async fn daemon(dir: &std::path::Path, home: &std::path::Path) -> anyhow::Result<Daemon> {
-    Daemon::start_with_env(dir, FAST, &[], &[("HOME", home)]).await
+    Daemon::start_with_env(dir, FAST, &[], &[(ot_platform::HOME_VAR, home)]).await
 }
 
 async fn checkout(client: &Client, folder: &std::path::Path) -> anyhow::Result<Checkout> {
@@ -201,8 +201,8 @@ async fn a_failed_shell_stays_listed_and_restarts_in_the_same_folder() -> anyhow
     assert_eq!(shell.checkout_id, None);
     assert!(shell.title.ends_with(" · ~"), "{}", shell.title);
     assert_eq!(
-        std::fs::canonicalize(&shell.cwd)?,
-        std::fs::canonicalize(home.path())?
+        ot_platform::files::canonicalize(&shell.cwd)?,
+        ot_platform::files::canonicalize(home.path())?
     );
 
     client

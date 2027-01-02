@@ -300,7 +300,7 @@ pub use skills::{
 };
 pub use source_control::{ForgeAuth, ForgeRow, Resolved, SourceControlStatus, VcsRow, VcsState};
 pub use storage::{RetentionPreview, StorageReclaimed, StorageRetention, StorageUsage};
-pub use system::{DaemonInfo, ModelCacheInfo, PairedDevices};
+pub use system::{DaemonInfo, ModelCacheInfo, PairedDevices, SecretStoreInfo};
 pub use task_review::{TaskChanges, TaskCommit, TaskReview};
 pub use textgen::{
     TextGenConfig, TextGenKey, TextGenMode, TextGenProvider, TextGenState, TextGenTest,

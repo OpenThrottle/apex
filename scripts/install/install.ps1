@@ -22,7 +22,8 @@
     $repo = 'OpenThrottle/apex'
     # keys/update.pub, which the in-app updater also compiles in.
     $publicKey = 'U0zy7nhTGDShtyZn6zclPMyCCrJaeQISszWevbM0jd0xh4YMwvUZUQ2D'
-    $binaries = 'otd.exe', 'ot.exe', 'ot-mcp.exe'
+    # otdw runs otd with no window, at sign-in.
+    $binaries = 'otd.exe', 'otdw.exe', 'ot.exe', 'ot-mcp.exe'
 
     $nightly = $false
     $remove = $false
@@ -72,6 +73,14 @@
             Write-Host "nothing to remove: this script installed nothing in $prefix"
             return
         }
+        # Running files cannot be removed, and the sign-in entry would start one that is gone.
+        $ot = Join-Path $binDir 'ot.exe'
+        if (Test-Path $ot) {
+            $ErrorActionPreference = 'Continue'
+            & $ot service uninstall *> $null
+            & $ot daemon stop *> $null
+            $ErrorActionPreference = 'Stop'
+        }
         foreach ($name in $binaries) {
             $path = Join-Path $binDir $name
             if (Test-Path $path) { Remove-Item -Force $path }
@@ -79,7 +88,7 @@
         Remove-Item -Force $manifest
         if (Test-Path $marker) { Remove-Item -Force $marker }
         Set-UserPath $false
-        Write-Host "removed otd, ot and ot-mcp from $binDir; your data stays in $dataDir"
+        Write-Host "removed otd, otdw, ot and ot-mcp from $binDir; your data stays in $dataDir"
         return
     }
 

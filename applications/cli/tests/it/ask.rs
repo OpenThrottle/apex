@@ -153,14 +153,18 @@ async fn a_timeout_a_cancel_and_changed_choices_each_end_it_their_way() -> anyho
     assert!(log.contains("slow 124\n"), "{log}");
     assert!(log.contains("slow again 124\n"), "{log}");
 
-    let run = rig
-        .run("trap '' TERM\n(trap - TERM; exec \"$OT\" ask ship Ship --choices a,b); echo $? > code\n")
-        .await?;
-    asking(&rig, &run).await?;
-    rig.client.automation_cancel_run(run.id).await?;
-    assert_eq!(rig.file("code").await?, "130");
-    let (run, _) = rig.ended(&run).await?;
-    assert_eq!(run.status.as_str(), "CANCELLED");
+    // The polite signal, which Windows has not.
+    #[cfg(unix)]
+    {
+        let run = rig
+            .run("trap '' TERM\n(trap - TERM; exec \"$OT\" ask ship Ship --choices a,b); echo $? > code\n")
+            .await?;
+        asking(&rig, &run).await?;
+        rig.client.automation_cancel_run(run.id).await?;
+        assert_eq!(rig.file("code").await?, "130");
+        let (run, _) = rig.ended(&run).await?;
+        assert_eq!(run.status.as_str(), "CANCELLED");
+    }
 
     let run = rig
         .run(
@@ -192,9 +196,21 @@ fn help_names_the_codes_and_without_a_run_or_a_terminal_it_says_so() -> anyhow::
         assert!(help.contains(code), "{code}: {help}");
     }
     // A session of its own has no terminal, whatever runs this test.
-    let out = std::process::Command::new("perl")
-        .args(["-MPOSIX", "-e", "POSIX::setsid(); exec @ARGV or die"])
-        .arg(bins::ot()?)
+    #[cfg(unix)]
+    let mut alone = {
+        let mut perl = std::process::Command::new("perl");
+        perl.args(["-MPOSIX", "-e", "POSIX::setsid(); exec @ARGV or die"])
+            .arg(bins::ot()?);
+        perl
+    };
+    #[cfg(windows)]
+    let mut alone = {
+        const DETACHED_PROCESS: u32 = 8;
+        let mut ot = std::process::Command::new(bins::ot()?);
+        std::os::windows::process::CommandExt::creation_flags(&mut ot, DETACHED_PROCESS);
+        ot
+    };
+    let out = alone
         .args(["ask", "ship", "Ship it?", "--choices", "yes,no"])
         .env_remove("OT_COMMAND_RUN_ID")
         .stdin(Stdio::null())

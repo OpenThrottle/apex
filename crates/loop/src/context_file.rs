@@ -57,9 +57,9 @@ pub fn read_context_file(worktree: &Path, path: &str) -> ContextFile {
 }
 
 fn read(worktree: &Path, path: &str) -> std::io::Result<ContextFile> {
-    let root = worktree.canonicalize()?;
+    let root = ot_platform::files::canonicalize(worktree)?;
     // Every symlink on the way is resolved here, so this is where the file really is.
-    let file = root.join(path).canonicalize()?;
+    let file = ot_platform::files::canonicalize(root.join(path))?;
     if !file.starts_with(&root) {
         return Ok(ContextFile::Outside);
     }

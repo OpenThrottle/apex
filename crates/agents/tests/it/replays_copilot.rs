@@ -236,7 +236,7 @@ async fn replay_through_process(scenario: &str) -> anyhow::Result<Vec<AgentEvent
         recording.exit_code.unwrap_or(143)
     );
     let spec = CommandSpec {
-        program: "/bin/sh".into(),
+        program: ot_platform::shell::sh_here().into(),
         args: vec!["-c".into(), script.into()],
         cwd: None,
         env: Vec::new(),
@@ -348,7 +348,7 @@ fn an_acp_session_reports_its_commands() -> anyhow::Result<()> {
     let recording = Recording::load(&fixtures().join("acp/commands.ndjson"))?;
     let request = RunRequest {
         permission_prompts: true,
-        cwd: Some(PathBuf::from("/tmp")),
+        cwd: Some(PathBuf::from(ot_platform::abs!("/tmp"))),
         ..RunRequest::new("hi", Uuid::nil())
     };
     let driver = CopilotDriver::default();
@@ -390,7 +390,7 @@ fn an_acp_run_keeps_each_subagents_steps_apart() -> anyhow::Result<()> {
     let recording = Recording::load(&fixtures().join("acp/subagents.ndjson"))?;
     let request = RunRequest {
         permission_prompts: true,
-        cwd: Some(PathBuf::from("/tmp")),
+        cwd: Some(PathBuf::from(ot_platform::abs!("/tmp"))),
         ..RunRequest::new("start two subagents", Uuid::nil())
     };
     let run = ot_agents::acp::AcpRun::from_request(&request).map_err(anyhow::Error::msg)?;
@@ -514,7 +514,7 @@ fn an_acp_run_without_the_session_record_still_keeps_steps_apart() -> anyhow::Re
     let recording = Recording::load(&fixtures().join("acp/subagents.ndjson"))?;
     let request = RunRequest {
         permission_prompts: true,
-        cwd: Some(PathBuf::from("/tmp")),
+        cwd: Some(PathBuf::from(ot_platform::abs!("/tmp"))),
         ..RunRequest::new("start two subagents", Uuid::nil())
     };
     let run = ot_agents::acp::AcpRun::from_request(&request).map_err(anyhow::Error::msg)?;

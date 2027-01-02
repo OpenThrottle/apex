@@ -81,16 +81,25 @@ pub fn host_env() -> Vec<(OsString, OsString)> {
     with_path(std::env::vars_os().collect(), current())
 }
 
-/// `vars` with PATH set to `path` (kept as it is when `path` is `None`).
+/// Whether `name` is the PATH's: Windows usually spells it `Path`.
+fn is_path(name: &OsStr) -> bool {
+    name == OsStr::new("PATH") || (cfg!(windows) && name.eq_ignore_ascii_case("PATH"))
+}
+
+/// `vars` with PATH set to `path` (kept as it is when `path` is `None`), and spelled so.
 fn with_path(
     mut vars: Vec<(OsString, OsString)>,
     path: Option<OsString>,
 ) -> Vec<(OsString, OsString)> {
+    let found = vars.iter_mut().find(|(name, _)| is_path(name));
     let Some(path) = path else {
+        if let Some((name, _)) = found {
+            *name = "PATH".into();
+        }
         return vars;
     };
-    match vars.iter_mut().find(|(name, _)| name == OsStr::new("PATH")) {
-        Some((_, value)) => *value = path,
+    match found {
+        Some(var) => *var = ("PATH".into(), path),
         None => vars.push(("PATH".into(), path)),
     }
     vars

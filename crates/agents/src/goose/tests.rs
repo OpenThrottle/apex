@@ -214,7 +214,7 @@ fn a_run_gets_the_builtins_and_exactly_its_servers() -> anyhow::Result<()> {
             // One of Goose's own names, and a secret only a shell can fill in.
             "ot-developer": {
                 "enabled": true, "type": "stdio", "name": "ot-developer",
-                "cmd": "/bin/sh",
+                "cmd": ot_platform::shell::sh_here(),
                 "args": ["-c", "export KEY=''\"${OT_MCP_DEVELOPER_KEY}\"''; exec 'uvx' 'a b'"],
                 "env_keys": [gates[2]],
             },
@@ -289,13 +289,13 @@ fn a_repositorys_plugins_are_turned_off() -> anyhow::Result<()> {
         std::fs::create_dir_all(plugin)?;
     }
     assert_eq!(disabled_plugins(&cwd, Some(&user)), None, "it has none");
-    let theirs = cwd.join(".agents/plugins/theirs");
+    let theirs = cwd.join(".agents").join("plugins").join("theirs");
     std::fs::create_dir_all(&theirs)?;
     let plugins = disabled_plugins(&cwd, Some(&user)).unwrap_or_default();
     for path in [
         theirs.clone(),
-        theirs.canonicalize()?,
-        user.join(".agents/plugins/mine"),
+        ot_platform::files::canonicalize(theirs)?,
+        user.join(".agents").join("plugins").join("mine"),
     ] {
         assert_eq!(
             plugins[path.to_string_lossy().as_ref()],

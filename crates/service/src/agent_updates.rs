@@ -212,7 +212,9 @@ impl Service {
 
 /// Run `plan` with the daemon's environment; its last lines and whether it exited 0.
 async fn run_plan(plan: &UpdatePlan) -> (bool, String) {
-    let mut command = tokio::process::Command::new(&plan.program);
+    let path = ot_agents::search_path::current();
+    let program = ot_platform::program::command(&plan.program, path.as_deref());
+    let mut command = tokio::process::Command::from(program);
     command
         .args(&plan.args)
         .env_clear()

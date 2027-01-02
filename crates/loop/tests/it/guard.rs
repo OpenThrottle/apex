@@ -131,7 +131,7 @@ impl AgentDriver for Asking {
             requests.push(request.clone());
         }
         Ok(CommandSpec {
-            program: "/bin/sh".into(),
+            program: ot_platform::shell::sh_here().into(),
             args: vec![self.script.clone().into_os_string()],
             cwd: request.cwd.clone(),
             env: Vec::new(),
@@ -218,7 +218,7 @@ impl AgentDriver for Hooked {
 
     fn command(&self, request: &RunRequest) -> Result<CommandSpec, String> {
         Ok(CommandSpec {
-            program: "/bin/sh".into(),
+            program: ot_platform::shell::sh_here().into(),
             args: vec![self.script.clone().into_os_string()],
             cwd: request.cwd.clone(),
             env: Vec::new(),
@@ -246,9 +246,7 @@ fn fake_ot(dir: &Path) -> anyhow::Result<PathBuf> {
             refusal = quoted(HOOK_REFUSAL),
         ),
     )?;
-    let mut perms = std::fs::metadata(&ot)?.permissions();
-    std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o755);
-    std::fs::set_permissions(&ot, perms)?;
+    ot_platform::files::set_mode(&ot, 0o755)?;
     Ok(ot)
 }
 
@@ -502,7 +500,7 @@ impl AgentDriver for AsGoose {
 
     fn command(&self, request: &RunRequest) -> Result<CommandSpec, String> {
         Ok(CommandSpec {
-            program: "/bin/sh".into(),
+            program: ot_platform::shell::sh_here().into(),
             args: vec![
                 "-c".into(),
                 format!(

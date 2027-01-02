@@ -52,9 +52,9 @@ fn clean(relative: &str) -> Result<String, ApiError> {
 /// followed.
 fn resolve(root: &Path, relative: &str) -> Result<(PathBuf, String), ApiError> {
     let relative = clean(relative)?;
-    let root = std::fs::canonicalize(root)
+    let root = ot_platform::files::canonicalize(root)
         .map_err(|_| ApiError::NotFound("folder of the checkout".to_owned()))?;
-    let real = std::fs::canonicalize(root.join(&relative)).map_err(|err| {
+    let real = ot_platform::files::canonicalize(root.join(&relative)).map_err(|err| {
         if err.kind() == std::io::ErrorKind::NotFound {
             ApiError::NotFound(relative.clone())
         } else {

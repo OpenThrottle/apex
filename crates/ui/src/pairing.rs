@@ -62,7 +62,7 @@ pub fn ConnectionTestSection(view: SettingsView) -> Element {
             if !test.lines.is_empty() {
                 div { class: "ws-note", "data-testid": "connection-stages",
                     for (index, line) in test.lines.iter().enumerate() {
-                        div { key: "{index}", class: "ws-unit", white_space: "pre-wrap", "{line}" }
+                        div { key: "{index}", class: "ws-unit", white_space: "pre-wrap", {crate::os_words::words(&line)} }
                     }
                 }
             }
@@ -332,7 +332,7 @@ pub fn MachineOffersSection(view: SettingsView) -> Element {
                                     onchange: move |_| send(Intent::ToggleMachineOffer { name: name.clone() }),
                                 }
                                 span { "{offer.name}" }
-                                span { class: "ws-desc", "{offer.route}" }
+                                span { class: "ws-desc", {crate::os_words::words(&offer.route)} }
                             }
                         }
                     }
@@ -362,14 +362,14 @@ pub fn DevicesSection(view: SettingsView) -> Element {
         SettingsSection { title: "Paired devices".to_owned(),
             if let Some(error) = &view.devices_error {
                 div { class: "ws-note", role: "alert",
-                    span { class: "ws-error", "{error}" }
+                    span { class: "ws-error", {crate::os_words::words(&error)} }
                 }
             }
             if let Some(notice) = &view.devices_notice {
-                div { class: "ws-note", role: "status", "{notice}" }
+                div { class: "ws-note", role: "status", {crate::os_words::words(&notice)} }
             }
             if view.devices.is_empty() {
-                div { class: "ws-note", "{view.devices_empty_message}" }
+                div { class: "ws-note", {crate::os_words::words(&view.devices_empty_message)} }
             }
             for device in view.devices.iter() {
                 {

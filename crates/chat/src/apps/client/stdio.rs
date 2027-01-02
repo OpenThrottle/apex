@@ -1,6 +1,7 @@
 //! The stdio transport: a child process speaking newline-delimited JSON-RPC 2.0 on stdin and
 //! stdout, as the MCP stdio transport specifies.
 
+use ot_platform::process::KillOnDrop;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Stdio as Piped;
@@ -16,6 +17,8 @@ use crate::apps::AppError;
 /// One started server process.
 pub(super) struct Stdio {
     child: Child,
+    /// Ends what the server started with it.
+    _whole: KillOnDrop,
     stdin: ChildStdin,
     lines: Lines<BufReader<ChildStdout>>,
 }
@@ -28,7 +31,11 @@ impl Stdio {
         env: &BTreeMap<String, SecretValue>,
         cwd: &Path,
     ) -> Result<Self, AppError> {
-        let mut child = Command::new(command)
+        let path = ot_agents::search_path::current();
+        let mut started: Command = ot_platform::program::command(command, path.as_deref()).into();
+        KillOnDrop::prepare(started.as_std_mut());
+        let failed = |err| AppError::Start(format!("{command}: {err}"));
+        let mut child = started
             .args(args)
             .envs(env.iter().map(|(key, value)| (key, value.expose())))
             .current_dir(cwd)
@@ -37,12 +44,14 @@ impl Stdio {
             .stderr(Piped::null())
             .kill_on_drop(true)
             .spawn()
-            .map_err(|err| AppError::Start(format!("{command}: {err}")))?;
+            .map_err(failed)?;
+        let whole = KillOnDrop::adopt(child.id()).map_err(failed)?;
         let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
             return Err(AppError::Start(format!("{command}: no stdio")));
         };
         Ok(Self {
             child,
+            _whole: whole,
             stdin,
             lines: BufReader::new(stdout).lines(),
         })

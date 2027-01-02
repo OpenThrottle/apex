@@ -16,16 +16,31 @@ pub const STATIC_PATH: &str = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/u
 /// Where agent CLIs install themselves when no package manager is involved, searched even when the
 /// PATH does not name them and added after every PATH the daemon runs with. A leading `~/` is the
 /// user's home folder ([`well_known_dirs`]).
-pub const WELL_KNOWN_DIRS: &[&str] = &[
-    "~/.local/bin",
-    "~/.opencode/bin",
-    "~/.bun/bin",
-    "~/.npm-global/bin",
-    "~/.cargo/bin",
-    "~/.volta/bin",
-    "/opt/homebrew/bin",
-    "/usr/local/bin",
-];
+pub const WELL_KNOWN_DIRS: &[&str] = if cfg!(windows) {
+    &[
+        "~/.local/bin",
+        "~/.opencode/bin",
+        "~/.bun/bin",
+        "~/.cargo/bin",
+        "~/AppData/Roaming/npm",
+        "~/AppData/Local/pnpm",
+        "~/AppData/Local/Volta/bin",
+        "~/AppData/Local/cursor-agent",
+        "~/AppData/Local/Microsoft/WinGet/Links",
+        "~/scoop/shims",
+    ]
+} else {
+    &[
+        "~/.local/bin",
+        "~/.opencode/bin",
+        "~/.bun/bin",
+        "~/.npm-global/bin",
+        "~/.cargo/bin",
+        "~/.volta/bin",
+        "/opt/homebrew/bin",
+        "/usr/local/bin",
+    ]
+};
 
 /// [`WELL_KNOWN_DIRS`] with `~/` expanded from `home`; the home-relative entries are left out when
 /// there is no (absolute) home.
@@ -35,7 +50,11 @@ pub fn well_known_dirs(home: Option<&std::path::Path>) -> Vec<std::path::PathBuf
     WELL_KNOWN_DIRS
         .iter()
         .filter_map(|dir| match dir.strip_prefix("~/") {
-            Some(rest) => home.map(|home| home.join(rest)),
+            // A part at a time, for the system's own separator.
+            Some(rest) => home.map(|home| {
+                rest.split('/')
+                    .fold(home.to_owned(), |dir, part| dir.join(part))
+            }),
             None => Some(std::path::PathBuf::from(dir)),
         })
         .collect()
@@ -52,6 +71,8 @@ pub enum PathSource {
     LoginShell,
     /// The shell could not be asked; the last PATH it answered with was used.
     LastGood,
+    /// The user's PATH as Windows keeps it for the programs they start. There is no login shell.
+    System,
     /// Neither worked; the static PATH of the launch agent plist.
     Static,
 }
@@ -64,6 +85,7 @@ impl PathSource {
             Self::Inherited => "inherited",
             Self::LoginShell => "login_shell",
             Self::LastGood => "last_good",
+            Self::System => "system",
             Self::Static => "static",
         }
     }
@@ -165,17 +187,21 @@ pub struct PathUpdate {
     pub remove: Vec<String>,
 }
 
-/// An `extra_path` entry: an absolute directory with no `:` or line break in it.
+/// An `extra_path` entry: an absolute directory with no line break in it, nor what separates the
+/// entries of a PATH (`:`, on Windows `;`). The daemon's own system says which.
 ///
 /// # Errors
 ///
 /// Returns why the text is not one.
 pub fn check_extra_path(text: &str) -> Result<(), String> {
-    if text.is_empty() || !text.starts_with('/') {
+    if !std::path::Path::new(text).is_absolute() {
         return Err(format!("{text:?} is not an absolute directory path"));
     }
-    if text.contains([':', '\n', '\r', '\0']) {
-        return Err(format!("{text:?} must not contain ':' or a line break"));
+    let separator = if cfg!(windows) { ';' } else { ':' };
+    if text.contains([separator, '\n', '\r', '\0']) {
+        return Err(format!(
+            "{text:?} must not contain '{separator}' or a line break"
+        ));
     }
     Ok(())
 }
@@ -186,6 +212,22 @@ mod tests {
 
     use super::*;
 
+    #[cfg(windows)]
+    #[test]
+    fn well_known_dirs_are_in_the_home() {
+        let dirs = well_known_dirs(Some(Path::new(r"C:\Users\me")));
+        assert!(dirs.contains(&PathBuf::from(r"C:\Users\me\AppData\Roaming\npm")));
+        assert_eq!(
+            dirs[0].to_str(),
+            Some(r"C:\Users\me\.local\bin"),
+            "with the system's own separators"
+        );
+        assert!(well_known_dirs(None).is_empty());
+        assert_eq!(check_extra_path(r"C:\tools"), Ok(()));
+        assert!(check_extra_path("/tools").is_err() && check_extra_path(r"C:\a;C:\b").is_err());
+    }
+
+    #[cfg(unix)]
     #[test]
     fn well_known_dirs_expand_home_and_skip_it_when_missing() {
         let dirs = well_known_dirs(Some(Path::new("/Users/me")));

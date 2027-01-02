@@ -1,4 +1,4 @@
-//! Typed client for the daemon's API over a Unix socket or TCP+TLS.
+//! Typed client for the daemon's API over a Unix socket (a named pipe on Windows) or TCP+TLS.
 //!
 //! [`connect_unix`] and [`connect_tcp`] return a jsonrpsee [`Client`], which implements
 //! [`OtApiClient`]: every API method, typed, including the subscriptions.
@@ -24,12 +24,13 @@ use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{ClientConfig, DigitallySignedStruct, SignatureScheme};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
-use tokio::net::{TcpStream, UnixStream};
+use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 
 pub mod access;
 mod endpoints;
 pub mod identity;
+mod local;
 pub mod machines;
 mod picture;
 pub mod relay;
@@ -105,23 +106,23 @@ pub use ot_api::{
     RunTargetSource, SKILL_CALLS_DEFAULT, SKILL_CALLS_MAX, SKILL_DEPTH_MAX, SKILL_FILE_MAX_BYTES,
     SKILL_FILES_MAX, SKILL_USAGE_DEFAULT_DAYS, SKILL_USAGE_MAX_DAYS, STATIC_PATH, ScreenshotData,
     SecretAnswer, SecretCheck, SecretCheckProblem, SecretField, SecretReferenceUse, SecretRequest,
-    SecretRequestState, SecretTarget, SecretText, SessionActivity, SessionContext, SessionCost,
-    SessionSettings, SessionTarget, SessionToolCall, SettingEntry, SettingsOverrides, ShadowKind,
-    ShellFailure, ShellShadow, ShipMessages, SkillCatalog, SkillCopy, SkillCopyDifference,
-    SkillDifferences, SkillEntry, SkillFileBody, SkillFileComparison, SkillFileContent,
-    SkillFileDifference, SkillFileEntry, SkillFolder, SkillFrontmatterField, SkillLineDifference,
-    SkillSource, SkillUsageDetail, SkillUsageSummary, SourceControlStatus, StorageReclaimed,
-    StorageRetention, StorageUsage, TASK_BY_CATEGORY_DEFAULT, TASK_BY_CATEGORY_MAX,
-    TERMINAL_FOREGROUND_IGNORED, TERMINAL_ID_ENV, TERMINAL_READ_MAX_SCROLLBACK,
-    TERMINAL_SEARCH_MAX_MATCHES, TUNNEL_PATH, TURN_GRANT_ENV, TailscaleState, TailscaleStatus,
-    TaskChanges, TaskCommit, TaskReview, TaskStatusChanged, TerminalEvent, TerminalExit,
-    TerminalForeground, TerminalId, TerminalKind, TerminalOutput, TerminalScreenText,
-    TerminalSearchMatch, TerminalSearchResult, TerminalStatus, TerminalSummary, TerminalUrlTarget,
-    TextGenConfig, TextGenKey, TextGenMode, TextGenProvider, TextGenState, TextGenTest,
-    TextGenUpdate, TextGeneration, ThemeDefault, ThemeImageChunk, ThemeProblem, TurnSettings,
-    UpdateState, UpdateStatus, UsageCostByType, UsageSummary, VcsRow, VcsState, WakeSetting,
-    WakeSettingUpdate, WebhookCreated, WebhookInfo, WebhookRelayGap, WebhookRelayStatus,
-    WebhookRelayUpdate, WebhookRotated, WebhookSenderUpdate, WebhookTestResult,
+    SecretRequestState, SecretStoreInfo, SecretTarget, SecretText, SessionActivity, SessionContext,
+    SessionCost, SessionSettings, SessionTarget, SessionToolCall, SettingEntry, SettingsOverrides,
+    ShadowKind, ShellFailure, ShellShadow, ShipMessages, SkillCatalog, SkillCopy,
+    SkillCopyDifference, SkillDifferences, SkillEntry, SkillFileBody, SkillFileComparison,
+    SkillFileContent, SkillFileDifference, SkillFileEntry, SkillFolder, SkillFrontmatterField,
+    SkillLineDifference, SkillSource, SkillUsageDetail, SkillUsageSummary, SourceControlStatus,
+    StorageReclaimed, StorageRetention, StorageUsage, TASK_BY_CATEGORY_DEFAULT,
+    TASK_BY_CATEGORY_MAX, TERMINAL_FOREGROUND_IGNORED, TERMINAL_ID_ENV,
+    TERMINAL_READ_MAX_SCROLLBACK, TERMINAL_SEARCH_MAX_MATCHES, TUNNEL_PATH, TURN_GRANT_ENV,
+    TailscaleState, TailscaleStatus, TaskChanges, TaskCommit, TaskReview, TaskStatusChanged,
+    TerminalEvent, TerminalExit, TerminalForeground, TerminalId, TerminalKind, TerminalOutput,
+    TerminalScreenText, TerminalSearchMatch, TerminalSearchResult, TerminalStatus, TerminalSummary,
+    TerminalUrlTarget, TextGenConfig, TextGenKey, TextGenMode, TextGenProvider, TextGenState,
+    TextGenTest, TextGenUpdate, TextGeneration, ThemeDefault, ThemeImageChunk, ThemeProblem,
+    TurnSettings, UpdateState, UpdateStatus, UsageCostByType, UsageSummary, VcsRow, VcsState,
+    WakeSetting, WakeSettingUpdate, WebhookCreated, WebhookInfo, WebhookRelayGap,
+    WebhookRelayStatus, WebhookRelayUpdate, WebhookRotated, WebhookSenderUpdate, WebhookTestResult,
     WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreePrepared, WorktreeRemoval,
     WorktreeSettingsState, automation_runs_limit, browser_modifiers, chat_page_limit,
     chat_turns_limit, check_advertise, cleanup_log_limit, codes, domain, feed_page_limit,
@@ -210,9 +211,9 @@ impl ConnectError {
     }
 }
 
-/// Connect over the daemon's local Unix socket.
+/// Connect over the daemon's local Unix socket, or on Windows the named pipe that stands for `path`.
 pub async fn connect_unix(path: &Path) -> Result<Client, ConnectError> {
-    let stream = UnixStream::connect(path)
+    let stream = local::connect(path)
         .await
         .map_err(|err| ConnectError::Io(path.display().to_string(), err))?;
     over(stream, "/", None).await
@@ -233,7 +234,7 @@ pub async fn connect_unix_as_agent(
     let headers = token
         .map(|token| bearer(token, &path.display().to_string()))
         .transpose()?;
-    let stream = UnixStream::connect(path)
+    let stream = local::connect(path)
         .await
         .map_err(|err| ConnectError::Io(path.display().to_string(), err))?;
     over(stream, AGENT_PATH, headers).await
@@ -465,7 +466,7 @@ async fn relayed(
 pub async fn connect_unix_traced(path: &Path) -> (Result<Client, ConnectError>, Attempt) {
     let mut attempt = Attempt::new(path.display().to_string());
     let started = Instant::now();
-    let stream = match UnixStream::connect(path).await {
+    let stream = match local::connect(path).await {
         Ok(stream) => {
             attempt.passed(Stage::Connect, started.elapsed());
             stream

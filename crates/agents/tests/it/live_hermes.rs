@@ -100,10 +100,7 @@ async fn a_chat_turn_and_a_resumed_turn_work_with_the_local_login() -> anyhow::R
 
 /// The mode bits of `path`, `None` when it is gone.
 fn mode(path: &std::path::Path) -> Option<u32> {
-    use std::os::unix::fs::PermissionsExt as _;
-    std::fs::metadata(path)
-        .ok()
-        .map(|meta| meta.permissions().mode() & 0o777)
+    ot_platform::files::mode(&std::fs::metadata(path).ok()?)
 }
 
 const COMMANDS: &str = "Run these three shell commands with the terminal tool, one at a time, each \
@@ -114,12 +111,11 @@ const COMMANDS: &str = "Run these three shell commands with the terminal tool, o
 
 /// Three files, two of them `0o600`, in a fresh folder.
 fn workspace() -> anyhow::Result<tempfile::TempDir> {
-    use std::os::unix::fs::PermissionsExt as _;
     let dir = tempfile::tempdir()?;
     for name in ["allowed.txt", "unlisted.txt"] {
         let path = dir.path().join(name);
         std::fs::write(&path, "x")?;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+        ot_platform::files::set_mode(&path, 0o600)?;
     }
     Ok(dir)
 }

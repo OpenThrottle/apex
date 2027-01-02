@@ -1,9 +1,9 @@
 //! The small JSON settings files beside the database (`phone-access.json`,
 //! `wake-for-automations.json`, `keep-awake.json`): read leniently, written atomically and readable by the owner only.
 
-use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::Path;
 
+use ot_platform::files::OwnerOnly as _;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -40,7 +40,7 @@ pub(crate) fn save_bytes(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         .write(true)
         .create(true)
         .truncate(true)
-        .mode(0o600)
+        .owner_only()
         .open(&tmp)
         .and_then(|mut file| {
             file.write_all(bytes)?;

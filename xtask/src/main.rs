@@ -6,6 +6,7 @@ mod app_icon;
 mod apple;
 mod boundaries;
 mod check;
+mod check_windows;
 mod ci;
 mod codegen;
 mod daemon_repro;
@@ -18,6 +19,10 @@ mod nightly;
 mod package;
 mod package_dioxus;
 mod port_palettes;
+#[cfg(unix)]
+mod process_group;
+#[cfg(not(unix))]
+#[path = "process_group_other.rs"]
 mod process_group;
 mod profile_app;
 mod spacing;
@@ -31,6 +36,8 @@ mod tokens;
 mod validate_task;
 mod verify_app;
 mod verify_sandbox;
+#[cfg(test)]
+mod windows_skips;
 mod workspace;
 
 use std::path::PathBuf;
@@ -86,6 +93,8 @@ enum Command {
     },
     /// Fail when a crate depends on one it may not, or app-core pulls in a UI framework.
     CheckBoundaries,
+    /// Clippy over the workspace for Windows, from macOS or Linux too (the C dependencies are not compiled).
+    CheckWindows,
     /// Fail on a padding, gap or line height in either view layer that is not a design token.
     CheckSpacing,
     /// Fail when a crate has more than one top-level `tests/*.rs` file (one test binary each).
@@ -349,6 +358,7 @@ fn main() -> anyhow::Result<()> {
         Command::ValidateTask { base } => validate_task::run(&root, &base),
         Command::Check { crates, test } => check::run(&root, &crates, test.as_deref()),
         Command::CheckBoundaries => boundaries::run(&root),
+        Command::CheckWindows => check_windows::run(&root),
         Command::CheckSpacing => spacing::run(&root),
         Command::CheckTests => test_layout::run(&root),
         Command::TestBins => test_bins::run(&root),

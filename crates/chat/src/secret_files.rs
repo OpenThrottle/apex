@@ -8,11 +8,11 @@
 
 use std::collections::HashSet;
 use std::io::{ErrorKind, Write as _};
-use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use ot_platform::files::{self, OwnerOnly as _};
 use ot_store::domain::{
     ChatId, ChatSecretFile, ChatSecretId, MAX_SECRET_BYTES, SECRET_FILE_LIFE_MS, UnixMillis,
     is_secret_name,
@@ -329,7 +329,7 @@ fn write_private(root: &Path, folder: &str, name: &str, value: &str) -> std::io:
     private_folder(root)?;
     let folder = root.join(folder);
     private_folder(&folder)?;
-    let folder = folder.canonicalize()?;
+    let folder = files::canonicalize(&folder)?;
     let path = folder.join(name);
     // Written beside it and moved there, so a command never reads half a value. No secret's name
     // has a dot.
@@ -338,7 +338,7 @@ fn write_private(root: &Path, folder: &str, name: &str, value: &str) -> std::io:
     let written = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .mode(0o600)
+        .owner_only()
         .open(&partial)
         .and_then(|mut file| file.write_all(value.as_bytes()))
         .and_then(|()| std::fs::rename(&partial, &path));
@@ -349,12 +349,12 @@ fn write_private(root: &Path, folder: &str, name: &str, value: &str) -> std::io:
     Ok(path)
 }
 
-/// Make `path` a folder only its owner can open, from the moment it exists.
+/// Make `path` a folder only its owner can open, from the moment it exists. On Windows its access list
+/// does that, and one that exists keeps the list it was made with.
 fn private_folder(path: &Path) -> std::io::Result<()> {
-    match std::fs::DirBuilder::new().mode(0o700).create(path) {
-        Ok(()) => return Ok(()),
-        Err(err) if err.kind() == ErrorKind::AlreadyExists => {}
-        Err(err) => return Err(err),
+    match files::create_private_dir(path) {
+        Err(err) if err.kind() != ErrorKind::AlreadyExists => return Err(err),
+        _ => {}
     }
     let found = std::fs::symlink_metadata(path)?;
     if !found.is_dir() {
@@ -363,8 +363,8 @@ fn private_folder(path: &Path) -> std::io::Result<()> {
             path.display()
         )));
     }
-    if found.permissions().mode() & 0o777 != 0o700 {
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
+    if files::mode(&found).is_some_and(|mode| mode != 0o700) {
+        files::set_mode(path, 0o700)?;
     }
     Ok(())
 }
@@ -390,7 +390,7 @@ fn delete(path: &Path) -> std::io::Result<()> {
 
 /// Delete every file under `root` that is not in `kept`, and the folders that leaves empty.
 fn delete_all_but(root: &Path, kept: &HashSet<PathBuf>) -> std::io::Result<()> {
-    let root = match root.canonicalize() {
+    let root = match files::canonicalize(root) {
         Ok(root) => root,
         Err(err) if err.kind() == ErrorKind::NotFound => return Ok(()),
         Err(err) => return Err(err),
@@ -473,8 +473,9 @@ mod tests {
             })
         }
 
-        fn mode(path: &Path) -> anyhow::Result<u32> {
-            Ok(std::fs::metadata(path)?.permissions().mode() & 0o777)
+        /// `want`, or nothing where files have no modes.
+        fn has_mode(path: &Path, want: u32) -> anyhow::Result<bool> {
+            Ok(files::mode(&std::fs::metadata(path)?).is_none_or(|mode| mode == want))
         }
 
         fn scrubs(&self) -> bool {
@@ -492,11 +493,11 @@ mod tests {
         let file = rig.files.create(rig.chat, "KEY", VALUE, NOW).await?;
         let path = Path::new(&file.path);
         assert_eq!(std::fs::read_to_string(path)?, VALUE);
-        assert_eq!(path.canonicalize()?, path);
-        assert_eq!(Rig::mode(path)?, 0o600);
+        assert_eq!(files::canonicalize(path)?, path);
+        assert!(Rig::has_mode(path, 0o600)?);
         let folder = path.parent().expect("the thread's folder");
-        assert_eq!(Rig::mode(folder)?, 0o700);
-        assert_eq!(Rig::mode(folder.parent().expect("the root"))?, 0o700);
+        assert!(Rig::has_mode(folder, 0o700)?);
+        assert!(Rig::has_mode(folder.parent().expect("the root"), 0o700)?);
         assert_eq!(file.expires_at.0, NOW.0 + 24 * 60 * 60 * 1000);
         assert!(rig.scrubs());
 
@@ -512,6 +513,7 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_file_is_private_from_the_moment_it_exists() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
@@ -531,7 +533,7 @@ mod tests {
                 (root.join("c/KEY"), 0o600),
             ] {
                 if let Ok(found) = std::fs::symlink_metadata(&path) {
-                    assert_eq!(found.permissions().mode() & 0o777, want, "{path:?}");
+                    assert_eq!(files::mode(&found), Some(want), "{path:?}");
                 }
             }
         }

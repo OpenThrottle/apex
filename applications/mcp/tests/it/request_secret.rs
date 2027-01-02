@@ -4,7 +4,6 @@
 
 use std::collections::BTreeSet;
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -87,7 +86,7 @@ async fn the_agent_gets_a_file_and_the_value_is_logged_and_kept_nowhere_else() -
     let dir = tempfile::tempdir()?;
     let agent = dir.path().join("fake-claude");
     std::fs::write(&agent, AGENT)?;
-    std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755))?;
+    ot_platform::files::set_mode(&agent, 0o755)?;
     let otd_log = std::fs::File::create(dir.path().join("otd.trace"))?;
     // The agent's environment is built from a list, so the folder is written into the script.
     let script = AGENT.replace("$OT_TEST_DIR", &dir.path().to_string_lossy());

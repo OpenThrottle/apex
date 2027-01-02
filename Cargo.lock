@@ -42,6 +42,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3019c0b8d883a8a17df3129e417ef463c087807d245e8881a31d583dee1c0519"
 dependencies = [
  "cfg-if",
+ "getrandom 0.3.4",
  "getrandom 0.4.3",
  "once_cell",
  "serde",
@@ -157,7 +158,7 @@ version = "1.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "40c48f72fd53cd289104fc64099abca73db4166ad86ea0b4341abe65af83dadc"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -168,7 +169,7 @@ checksum = "291e6a250ff86cd4a820112fb8898808a366d8f9f58ce16d1f538353ad55747d"
 dependencies = [
  "anstyle",
  "once_cell_polyfill",
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -1932,7 +1933,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users",
- "windows-sys 0.101.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -2142,7 +2143,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4416,7 +4417,7 @@ version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "536bfad37a309d62069485248eeaba1e8d9853aaf951caaeaed0585a95346f08"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -4694,7 +4695,7 @@ version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -5190,6 +5191,7 @@ dependencies = [
  "ot-guard",
  "ot-import",
  "ot-permissions",
+ "ot-platform",
  "ot-themes",
  "ot-triage",
  "qrcode",
@@ -5211,6 +5213,7 @@ dependencies = [
  "ot-api",
  "ot-automation",
  "ot-guard",
+ "ot-platform",
  "regex",
  "rustix",
  "security-framework",
@@ -5232,6 +5235,7 @@ dependencies = [
  "base64 0.22.1",
  "jsonrpsee",
  "ot-domain",
+ "ot-platform",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -5257,12 +5261,14 @@ dependencies = [
  "objc2-web-kit",
  "ot-api",
  "ot-permissions",
+ "ot-platform",
  "ot-snap-shot",
  "ot-ui",
  "rfd",
  "security-framework",
  "serde",
  "serde_json",
+ "tauri-winrt-notification",
  "tokio",
 ]
 
@@ -5281,6 +5287,7 @@ dependencies = [
  "ot-design-tokens",
  "ot-file-drop",
  "ot-markdown",
+ "ot-platform",
  "ot-preview",
  "ot-themes",
  "ot-toast",
@@ -5309,6 +5316,7 @@ version = "0.0.0"
 dependencies = [
  "futures-util",
  "nix 0.31.4",
+ "ot-platform",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
@@ -5335,6 +5343,7 @@ dependencies = [
  "ot-file-drop",
  "ot-git",
  "ot-jobs",
+ "ot-platform",
  "ot-store",
  "ot-textgen",
  "reqwest",
@@ -5358,6 +5367,7 @@ dependencies = [
  "http",
  "jsonrpsee",
  "ot-api",
+ "ot-platform",
  "ot-ssh",
  "rcgen",
  "reqwest",
@@ -5391,6 +5401,7 @@ dependencies = [
  "aes",
  "base64 0.22.1",
  "cbc",
+ "ot-platform",
  "ring",
  "security-framework",
  "serde_json",
@@ -5420,6 +5431,7 @@ dependencies = [
  "nix 0.31.4",
  "objc2",
  "objc2-foundation",
+ "ot-platform",
  "ot-ssh",
  "serde",
  "serde_json",
@@ -5478,6 +5490,7 @@ dependencies = [
  "notify",
  "nucleo-matcher",
  "ot-api",
+ "ot-platform",
  "tempfile",
  "thiserror 2.0.21",
 ]
@@ -5491,6 +5504,7 @@ dependencies = [
  "nix 0.31.4",
  "ot-automation",
  "ot-domain",
+ "ot-platform",
  "serde_json",
  "sha1 0.10.7",
  "sha2 0.10.9",
@@ -5545,6 +5559,7 @@ dependencies = [
  "jiff",
  "ot-agents",
  "ot-loop",
+ "ot-platform",
  "ot-store",
  "reqwest",
  "rustls",
@@ -5587,6 +5602,7 @@ dependencies = [
  "ot-guard",
  "ot-jobs",
  "ot-permissions",
+ "ot-platform",
  "ot-search",
  "ot-store",
  "ot-textgen",
@@ -5637,6 +5653,7 @@ dependencies = [
  "ot-app-core",
  "ot-browser",
  "ot-client",
+ "ot-platform",
  "ot-store",
  "reqwest",
  "rmcp",
@@ -5683,10 +5700,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "ot-platform"
+version = "0.0.0"
+dependencies = [
+ "nix 0.31.4",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "ot-power"
 version = "0.0.0"
 dependencies = [
  "core-foundation",
+ "ot-platform",
  "thiserror 2.0.21",
 ]
 
@@ -5713,6 +5742,7 @@ dependencies = [
  "anyhow",
  "ot-api",
  "ot-markdown",
+ "ot-platform",
  "ot-store",
  "serde",
  "serde_json",
@@ -5761,6 +5791,7 @@ dependencies = [
  "ot-loop",
  "ot-oauth",
  "ot-permissions",
+ "ot-platform",
  "ot-power",
  "ot-relay-wire",
  "ot-search",
@@ -5802,6 +5833,7 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "ot-git",
+ "ot-platform",
  "ot-store",
  "serde_json",
  "sqlx",
@@ -5834,6 +5866,7 @@ dependencies = [
 name = "ot-ssh"
 version = "0.0.0"
 dependencies = [
+ "ot-platform",
  "sha2 0.10.9",
  "tempfile",
  "thiserror 2.0.21",
@@ -5849,6 +5882,7 @@ dependencies = [
  "libsqlite3-sys",
  "ot-api",
  "ot-automation",
+ "ot-platform",
  "serde",
  "serde_json",
  "sqlite-vec",
@@ -5866,6 +5900,7 @@ dependencies = [
  "alacritty_terminal",
  "libc",
  "nix 0.31.4",
+ "ot-platform",
  "portable-pty",
  "thiserror 2.0.21",
  "tokio",
@@ -5911,6 +5946,7 @@ version = "0.0.0"
 dependencies = [
  "ot-domain",
  "ot-git",
+ "ot-platform",
  "tempfile",
  "tokio",
  "tokio-util",
@@ -5922,6 +5958,7 @@ version = "0.0.0"
 dependencies = [
  "base64 0.22.1",
  "dioxus",
+ "futures-util",
  "getrandom 0.3.4",
  "objc2",
  "objc2-core-foundation",
@@ -5961,6 +5998,7 @@ dependencies = [
  "anyhow",
  "jiff",
  "ot-jobs",
+ "ot-platform",
  "ot-store",
  "serde",
  "serde_json",
@@ -6013,6 +6051,7 @@ dependencies = [
  "ot-client",
  "ot-domain",
  "ot-permissions",
+ "ot-platform",
  "ot-relay-wire",
  "ot-service",
  "ot-ssh",
@@ -6028,6 +6067,7 @@ dependencies = [
  "tracing-appender",
  "tracing-subscriber",
  "url",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -7291,7 +7331,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -7358,7 +7398,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -7908,7 +7948,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -8538,10 +8578,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -9275,7 +9315,7 @@ checksum = "f2f6fb2847f6742cd76af783a2a2c49e9375d0a111c7bef6f71cd9e738c72d6e"
 dependencies = [
  "memoffset",
  "tempfile",
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -9946,7 +9986,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -10591,6 +10631,7 @@ dependencies = [
  "clap",
  "nix 0.31.4",
  "ot-design-tokens",
+ "ot-platform",
  "rustc-demangle",
  "serde",
  "serde_json",

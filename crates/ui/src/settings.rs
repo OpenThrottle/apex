@@ -156,7 +156,7 @@ fn SettingsPageBody(view: SettingsView, loops: LoopsView) -> Element {
                 SettingsPage::Devices => rsx! { crate::devices_settings::DevicesSettingsPage { view: view.host_devices } },
                 SettingsPage::Worktrees => rsx! { WorktreesSection { view: view.worktrees } },
                 SettingsPage::Automations => rsx! {
-                    if let Some(wake) = view.wake.clone() {
+                    if let Some(wake) = view.wake.clone().filter(|_| crate::os_words::has_setting(SettingsPage::Automations, "Wake")) {
                         WakeSection { view: wake }
                     }
                     if let Some(webhook_relay) = view.webhook_relay.clone() {
@@ -247,7 +247,7 @@ fn GeneralPage(view: SettingsView, loops: LoopsView) -> Element {
                 sub: true,
             }
         }
-        if let Some(permissions) = view.permissions.clone() {
+        if let Some(permissions) = view.permissions.clone().filter(|_| ot_app_core::host_os::os().is_apple()) {
             PermissionsSection { view: permissions }
         }
         if let Some(keep_awake) = view.keep_awake.clone() {
@@ -332,9 +332,9 @@ fn WebhookRelaySection(view: ot_app_core::WebhookRelayView) -> Element {
         SettingsSection { title: "Webhooks".to_owned(), padded: true,
             div { class: "title-row",
                 Pill { label: if view.tone == Tone::Success { "Connected".to_owned() } else { "Relay".to_owned() }, tone: view.tone }
-                span { class: "muted", "{view.status}" }
+                span { class: "muted", {crate::os_words::words(&view.status)} }
             }
-            p { class: "para", "{view.explanation}" }
+            p { class: "para", {crate::os_words::words(&view.explanation)} }
             if let Some(gap) = view.gap.clone() {
                 div { class: "wh-box wh-notice", role: "status",
                     span { "{gap}" }
@@ -394,9 +394,9 @@ fn WakeSection(view: WakeView) -> Element {
                     label: if enabled { "On".to_owned() } else { "Off".to_owned() },
                     tone: if enabled { view.tone } else { Tone::Neutral },
                 }
-                span { class: "muted", "{view.status}" }
+                span { class: "muted", {crate::os_words::words(&view.status)} }
             }
-            p { class: "para", "{view.explanation}" }
+            p { class: "para", {crate::os_words::words(&view.explanation)} }
             div { class: "actions",
                 RowButton {
                     label: if view.busy {
@@ -443,7 +443,7 @@ fn KeepAwakeSection(view: KeepAwakeView) -> Element {
                 }
             }
             if let Some(error) = &view.error {
-                div { class: "ws-note ws-error", role: "alert", "{error}" }
+                div { class: "ws-note ws-error", role: "alert", {crate::os_words::words(&error)} }
             }
         }
     }
@@ -493,7 +493,7 @@ fn StorageSection(view: ot_app_core::StorageView) -> Element {
                         "{confirm.confirm_label}"
                     }
                 },
-                p { class: "para", "{confirm.message}" }
+                p { class: "para", {crate::os_words::words(&confirm.message)} }
             }
         }
         SettingsSection { title: "Reclaim".to_owned(), padded: true,
@@ -577,9 +577,9 @@ fn RetentionRow(view: ot_app_core::RetentionRowView, asking: bool) -> Element {
                             }
                         },
                     }
-                    span { class: "ws-unit", "{view.unit_label}" }
+                    span { class: "ws-unit", {crate::os_words::words(&view.unit_label)} }
                 } else {
-                    span { class: "ws-unit", "{view.off_label}" }
+                    span { class: "ws-unit", {crate::os_words::words(&view.off_label)} }
                 }
                 if view.can_be_off {
                     crate::common::Switch {
@@ -707,7 +707,7 @@ fn UpdatesSection(view: ot_app_core::UpdatesView) -> Element {
                 }
             }
             if let Some(note) = &view.track_note {
-                p { class: "para muted", "{note}" }
+                p { class: "para muted", {crate::os_words::words(&note)} }
             }
             div { class: "actions", "data-row": "update-everything",
                 RowButton {
@@ -722,12 +722,12 @@ fn UpdatesSection(view: ot_app_core::UpdatesView) -> Element {
         SettingsSection { title: "Update".to_owned(), padded: true,
             if let Some(card) = &view.card {
                 div { class: "update-card", "data-row": "update-card",
-                    h4 { class: "ws-subheading", "{card.headline}" }
+                    h4 { class: "ws-subheading", {crate::os_words::words(&card.headline)} }
                     if let Some(percent) = card.progress {
                         progress { class: "update-progress", max: "100", value: "{percent}" }
                     }
                     if let Some(detail) = &card.detail {
-                        p { class: "para muted", "{detail}" }
+                        p { class: "para muted", {crate::os_words::words(&detail)} }
                     }
                     if let Some(doc) = &card.notes {
                         div { class: "update-notes",
@@ -748,7 +748,7 @@ fn UpdatesSection(view: ot_app_core::UpdatesView) -> Element {
                     }
                 }
             } else if let Some(line) = &view.status_line {
-                p { class: "para", "{line}" }
+                p { class: "para", {crate::os_words::words(&line)} }
             }
             div { class: "actions", "data-row": "update-check",
                 RowButton {
@@ -788,7 +788,7 @@ fn PermissionsSection(view: PermissionsView) -> Element {
                 Pill { label: row.status.clone(), tone: row.tone }
                 span { class: "muted", "{row.label}" }
             }
-            p { class: "para", "{row.explanation}" }
+            p { class: "para", {crate::os_words::words(&row.explanation)} }
             if !row.granted {
                 div { class: "actions",
                     RowButton {
@@ -841,7 +841,7 @@ fn NotificationsSection(view: NotificationsView) -> Element {
                     if every_run { "Every automation run" } else { "Failures only" }
                 }
             }
-            p { class: "para", "{view.explanation}" }
+            p { class: "para", {crate::os_words::words(&view.explanation)} }
             if let Some(note) = &view.delivery_note {
                 Banner { text: note.clone(), tone: Tone::Warning }
             }
@@ -908,7 +908,7 @@ fn InstalledAgents(view: SettingsView) -> Element {
             }
             if view.agents_loaded && let Some(error) = &view.agents_error {
                 div { class: "ws-note", role: "alert",
-                    span { class: "ws-error", "{error}" }
+                    span { class: "ws-error", {crate::os_words::words(&error)} }
                 }
             }
             if let Some(note) = &view.agents_path_note {
@@ -916,11 +916,11 @@ fn InstalledAgents(view: SettingsView) -> Element {
                     div { class: "ws-row-text",
                         div { class: "ws-row-title", "{note.summary}" }
                         if let Some(error) = &note.shell_error {
-                            div { class: "ws-row-desc", "{error}" }
+                            div { class: "ws-row-desc", {crate::os_words::words(&error)} }
                         }
-                        div { class: "ws-row-desc", "{note.hint}" }
+                        div { class: "ws-row-desc", {crate::os_words::words(&note.hint)} }
                         if let Some(retry) = &note.retry {
-                            div { class: "ws-row-desc", "{retry}" }
+                            div { class: "ws-row-desc", {crate::os_words::words(&retry)} }
                         }
                     }
                 }
@@ -977,7 +977,7 @@ fn AgentModelsSection(view: AgentModelsSettingsView) -> Element {
     rsx! {
         div { id: "{view.anchor}",
             SettingsSection { title: view.title.clone(), padded: true,
-                p { class: "para", "{view.explanation}" }
+                p { class: "para", {crate::os_words::words(&view.explanation)} }
                 if !view.loaded {
                     div { class: "caption", "Loading the agents…" }
                 }
@@ -1086,7 +1086,7 @@ fn AgentModelsSection(view: AgentModelsSettingsView) -> Element {
                     }
                 }
                 if let Some(error) = &view.add_error {
-                    div { class: "caption", "{error}" }
+                    div { class: "caption", {crate::os_words::words(&error)} }
                 }
                 if let Some(error) = &view.error {
                     Banner { text: error.clone(), tone: Tone::Danger }
@@ -1109,7 +1109,7 @@ fn TextGenSection(view: TextGenSettingsView) -> Element {
             div { class: "title-row",
                 Pill { label: view.status.clone(), tone: view.tone }
             }
-            p { class: "para", "{view.explanation}" }
+            p { class: "para", {crate::os_words::words(&view.explanation)} }
             Segmented {
                 label: "Generator".to_owned(),
                 items: view.modes.iter().map(|m| (m.label.clone(), m.selected)).collect::<Vec<_>>(),
@@ -1177,7 +1177,7 @@ fn TextGenSection(view: TextGenSettingsView) -> Element {
             div { class: "caption", "What generated commit messages and pull request text should follow. The repository's own commit style and commit-msg hook still apply after it. A project can set its own in its editor." }
             if view.show_provider {
                 label { class: "field-label", "API key" }
-                div { class: "caption", "{view.key_status}" }
+                div { class: "caption", {crate::os_words::words(&view.key_status)} }
                 div { class: "actions",
                     CredentialField {
                         id: "textgen-key",
@@ -1243,7 +1243,7 @@ fn TextGenSection(view: TextGenSettingsView) -> Element {
             }
             div { class: "field-label", "{view.recent_title}" }
             if view.recent.is_empty() {
-                div { class: "caption", "{view.recent_empty}" }
+                div { class: "caption", {crate::os_words::words(&view.recent_empty)} }
             }
             for (index, row) in view.recent.iter().enumerate() {
                 div { class: "agent-row", key: "{index}",
@@ -1275,7 +1275,7 @@ fn LocalModelsSection(view: LocalModelsSettingsView) -> Element {
                 div { class: "title-row",
                     Pill { label: view.status.clone(), tone: view.tone }
                 }
-                p { class: "para", "{view.explanation}" }
+                p { class: "para", {crate::os_words::words(&view.explanation)} }
                 Segmented {
                     label: "Server".to_owned(),
                     items: view.kinds.iter().map(|k| (k.label.clone(), k.selected)).collect::<Vec<_>>(),
@@ -1316,10 +1316,10 @@ fn LocalModelsSection(view: LocalModelsSettingsView) -> Element {
                         }
                     }
                     if let Some(error) = &view.url_error {
-                        div { class: "caption", "{error}" }
+                        div { class: "caption", {crate::os_words::words(&error)} }
                     }
                     label { class: "field-label", "API key (optional)" }
-                    div { class: "caption", "{view.key_status}" }
+                    div { class: "caption", {crate::os_words::words(&view.key_status)} }
                     div { class: "actions",
                         CredentialField {
                             id: "local-models-key",
@@ -1380,7 +1380,7 @@ fn LocalModelsSection(view: LocalModelsSettingsView) -> Element {
                     }
                 }
                 if let Some(progress) = &view.progress {
-                    div { class: "caption", "{progress}" }
+                    div { class: "caption", {crate::os_words::words(&progress)} }
                 }
                 if let Some(test) = &view.test {
                     Banner {
@@ -1392,7 +1392,7 @@ fn LocalModelsSection(view: LocalModelsSettingsView) -> Element {
                         tone: if test.ok { Tone::Success } else { Tone::Danger },
                     }
                     if let Some(models) = &test.models {
-                        div { class: "caption", "{models}" }
+                        div { class: "caption", {crate::os_words::words(&models)} }
                     }
                 }
             }
@@ -1408,7 +1408,7 @@ fn ExtraPathBlock(view: ExtraPathView) -> Element {
     let mut draft = use_signal(String::new);
     rsx! {
         if view.folders.is_empty() {
-            div { class: "ws-note", "{view.empty_label}" }
+            div { class: "ws-note", {crate::os_words::words(&view.empty_label)} }
         }
         for folder in view.folders.iter() {
             div { class: "ws-row", key: "{folder}",
@@ -1430,7 +1430,7 @@ fn ExtraPathBlock(view: ExtraPathView) -> Element {
         }
         if let Some(error) = &view.error {
             div { class: "ws-note", role: "alert",
-                span { class: "ws-error", "{error}" }
+                span { class: "ws-error", {crate::os_words::words(&error)} }
             }
         }
         PlainRow {
@@ -1477,7 +1477,7 @@ fn DictationSection(view: DictationSettingsView) -> Element {
                 if let Some(note) = &view.unavailable_note {
                     div { class: "ws-row",
                         div { class: "ws-row-text",
-                            div { class: "ws-row-desc", "{note}" }
+                            div { class: "ws-row-desc", {crate::os_words::words(&note)} }
                         }
                     }
                 } else {
@@ -1485,13 +1485,13 @@ fn DictationSection(view: DictationSettingsView) -> Element {
                         div { class: "ws-row-text",
                             div { class: "ws-row-title", "{view.model_title}" }
                             if let Some(language) = &view.language {
-                                div { class: "ws-row-desc", "{language}" }
+                                div { class: "ws-row-desc", {crate::os_words::words(&language)} }
                             }
                             if let Some(detail) = &view.detail {
                                 if view.model.status == DictationModelStatus::Failed {
-                                    div { class: "ws-error", role: "alert", "{detail}" }
+                                    div { class: "ws-error", role: "alert", {crate::os_words::words(&detail)} }
                                 } else {
-                                    div { class: "ws-row-desc", "{detail}" }
+                                    div { class: "ws-row-desc", {crate::os_words::words(&detail)} }
                                 }
                             }
                             if downloading && let Some(percent) = view.model.percent {
@@ -1516,7 +1516,7 @@ fn DictationSection(view: DictationSettingsView) -> Element {
                     div { class: "ws-row",
                         div { class: "ws-row-text",
                             div { class: "ws-row-title", "Usage" }
-                            div { class: "ws-row-desc", "{usage}" }
+                            div { class: "ws-row-desc", {crate::os_words::words(&usage)} }
                         }
                     }
                 }
@@ -1544,10 +1544,10 @@ fn BrowserSites(view: BrowserSitesView) -> Element {
         div { id: "browser-sites", class: "ws-row ws-row-stack browser-sites", "data-row": "browser-sites",
             div { class: "ws-row-text",
                 div { class: "ws-row-title", "{view.label}" }
-                div { class: "ws-row-desc", "{view.description}" }
+                div { class: "ws-row-desc", {crate::os_words::words(&view.description)} }
             }
             if view.sites.is_empty() {
-                div { class: "ws-row-desc", "{view.empty_note}" }
+                div { class: "ws-row-desc", {crate::os_words::words(&view.empty_note)} }
             } else {
                 ul { class: "site-chips", aria_label: "{view.label}",
                     for site in view.sites.iter() {
@@ -1665,7 +1665,7 @@ fn BrowserPages(view: BrowserPagesView) -> Element {
     rsx! {
         div { id: "browser-pages" }
         SettingsSection { title: view.title.clone(),
-            div { class: "ws-note", "{view.explanation}" }
+            div { class: "ws-note", {crate::os_words::words(&view.explanation)} }
             if let Some(error) = &view.error {
                 Banner { text: error.clone(), tone: Tone::Danger }
             }
@@ -1873,7 +1873,7 @@ fn BrowserProfiles(view: BrowserProfilesView) -> Element {
     rsx! {
         div { id: "browser-profiles" }
         SettingsSection { title: view.title.clone(),
-            div { class: "ws-note", "{view.explanation}" }
+            div { class: "ws-note", {crate::os_words::words(&view.explanation)} }
             for row in view.rows.iter().cloned() {
                 BrowserProfileRow { key: "{row.id}", row }
             }
@@ -1915,7 +1915,7 @@ fn BrowserSection(view: BrowserSettingsView, open_links_in: OpenLinksIn) -> Elem
     rsx! {
         div { id: "{view.anchor}", class: "ws-page",
             SettingsSection { title: view.title.clone(),
-                div { class: "ws-note", "{view.explanation}" }
+                div { class: "ws-note", {crate::os_words::words(&view.explanation)} }
                 ValueRow {
                     id: "browser-installed".to_owned(),
                     label: "Browser".to_owned(),
@@ -1933,7 +1933,7 @@ fn BrowserSection(view: BrowserSettingsView, open_links_in: OpenLinksIn) -> Elem
             }
             BrowserProfiles { view: view.profiles.clone() }
             if let Some(notice) = &view.notice {
-                div { class: "subtitle", "{notice}" }
+                div { class: "subtitle", {crate::os_words::words(&notice)} }
             }
             if let Some(error) = &view.error {
                 Banner { text: error.clone(), tone: Tone::Danger }
@@ -1956,7 +1956,7 @@ fn BrowserSection(view: BrowserSettingsView, open_links_in: OpenLinksIn) -> Elem
                             "{confirm.confirm_label}"
                         }
                     },
-                    p { class: "para", "{confirm.message}" }
+                    p { class: "para", {crate::os_words::words(&confirm.message)} }
                 }
             }
         }
@@ -1984,7 +1984,7 @@ fn WorktreesSection(view: WorktreeSettingsView) -> Element {
                 onreset: |()| worktrees(WorktreeInput::ResetScope),
             }
             if let Some(reason) = &view.disabled_reason {
-                div { class: "subtitle", "{reason}" }
+                div { class: "subtitle", {crate::os_words::words(&reason)} }
             }
             if view.busy {
                 div { class: "subtitle", "Saving…" }
@@ -1993,7 +1993,7 @@ fn WorktreesSection(view: WorktreeSettingsView) -> Element {
                 Banner { text: error.clone(), tone: Tone::Danger }
             }
             if let Some(message) = &view.empty_message {
-                div { class: "subtitle", "{message}" }
+                div { class: "subtitle", {crate::os_words::words(&message)} }
             } else {
                 if let Some(commands) = &view.commands {
                     WorktreeCommands { view: commands.clone() }
@@ -2032,10 +2032,13 @@ fn WorktreesSection(view: WorktreeSettingsView) -> Element {
                             oncommit: |text| worktrees(WorktreeInput::SparsePatternsPathCommitted { text }),
                             onreset: reset,
                         }
-                        ToggleRow {
-                            view: view.fast_clone.clone(),
-                            onchange: |on| worktrees(WorktreeInput::FastCloneToggled { on }),
-                            onreset: reset,
+                        // It copies a checkout as APFS clones, which only macOS makes.
+                        if crate::os_words::has_setting(SettingsPage::Worktrees, "Fast worktree clone (beta)") {
+                            ToggleRow {
+                                view: view.fast_clone.clone(),
+                                onchange: |on| worktrees(WorktreeInput::FastCloneToggled { on }),
+                                onreset: reset,
+                            }
                         }
                         ToggleRow {
                             view: view.prepare_while_typing.clone(),
@@ -2118,7 +2121,7 @@ fn WorktreesSection(view: WorktreeSettingsView) -> Element {
                             reason: Some(view.reset_scope_description.clone()),
                             onclick: |()| worktrees(WorktreeInput::ResetScope),
                         }
-                        span { class: "ws-row-desc", "{view.reset_scope_description}" }
+                        span { class: "ws-row-desc", {crate::os_words::words(&view.reset_scope_description)} }
                     }
                 }
             }
@@ -2138,7 +2141,7 @@ fn WorktreeCommands(view: WorktreeCommandsView) -> Element {
                 Banner { text: error.clone(), tone: Tone::Danger }
             }
             if let Some(message) = &view.empty_message {
-                div { class: "ws-note", "{message}" }
+                div { class: "ws-note", {crate::os_words::words(&message)} }
             }
             for row in view.rows.iter().cloned() {
                 {
@@ -2151,10 +2154,10 @@ fn WorktreeCommands(view: WorktreeCommandsView) -> Element {
                                     "{row.label}"
                                     Pill { label: row.status_label.clone(), tone: row.tone }
                                 }
-                                div { class: "ws-row-desc", "{row.description}" }
+                                div { class: "ws-row-desc", {crate::os_words::words(&row.description)} }
                                 pre { class: "code", aria_label: "{row.label}", "{row.command}" }
                                 if let Some(timeout) = &row.timeout_label {
-                                    div { class: "ws-row-desc", "{timeout}" }
+                                    div { class: "ws-row-desc", {crate::os_words::words(&timeout)} }
                                 }
                             }
                             div { class: "ws-row-control ws-row-actions",
@@ -2185,7 +2188,7 @@ fn WorktreeCommands(view: WorktreeCommandsView) -> Element {
                 }
             }
             for warning in view.warnings.iter() {
-                div { class: "ws-note warn", "{warning}" }
+                div { class: "ws-note warn", {crate::os_words::words(&warning)} }
             }
         }
     }
@@ -2198,7 +2201,7 @@ fn AutomationWorktreesSection(view: AutomationWorktreesView) -> Element {
     rsx! {
         h3 { class: "ws-heading", "{view.title}" }
         div { class: "ws-page",
-            div { class: "ws-note", "{view.note}" }
+            div { class: "ws-note", {crate::os_words::words(&view.note)} }
             if let Some(error) = &view.error {
                 Banner { text: error.clone(), tone: Tone::Danger }
             }
@@ -2235,12 +2238,12 @@ fn AutomationWorktreesSection(view: AutomationWorktreesView) -> Element {
                 div { class: "ws-preview-summary", "{summary}" }
             }
             if let Some(message) = &view.empty_message {
-                div { class: "subtitle", "{message}" }
+                div { class: "subtitle", {crate::os_words::words(&message)} }
             }
             for group in view.groups.iter() {
                 section { key: "{group.automation_id}", class: "ws-section",
-                    h4 { class: "ws-subheading", "{group.title}" }
-                    div { class: "subtitle", "{group.subtitle}" }
+                    h4 { class: "ws-subheading", {crate::os_words::words(&group.title)} }
+                    div { class: "subtitle", {crate::os_words::words(&group.subtitle)} }
                     div { class: "ws-card",
                         for row in group.rows.iter() {
                             AutomationWorktreeRow { key: "{row.checkout_id}", row: row.clone() }
@@ -2342,11 +2345,11 @@ fn PreviewResults(view: WorktreeSettingsView) -> Element {
         }
         for error in [&preview.error, &clean_now.error].into_iter().flatten() {
             div { class: "ws-note", role: "alert",
-                span { class: "ws-error", "{error}" }
+                span { class: "ws-error", {crate::os_words::words(&error)} }
             }
         }
         for summary in [&clean_now.summary, &preview.summary].into_iter().flatten() {
-            div { class: "ws-note ws-preview-summary", "{summary}" }
+            div { class: "ws-note ws-preview-summary", {crate::os_words::words(&summary)} }
         }
         for (index, row) in clean_now.rows.iter().chain(&preview.rows).enumerate() {
             div { key: "{index}", class: "ws-row sub",
@@ -2383,7 +2386,7 @@ fn CleanupLog(view: WorktreeSettingsView) -> Element {
             }),
             if let Some(error) = &log.error {
                 div { class: "ws-note", role: "alert",
-                    span { class: "ws-error", "{error}" }
+                    span { class: "ws-error", {crate::os_words::words(&error)} }
                 }
             }
             if log.rows.is_empty() {
@@ -2399,7 +2402,7 @@ fn CleanupLog(view: WorktreeSettingsView) -> Element {
                             div { class: "ws-row-desc", "{branch}" }
                         }
                         div { class: "ws-row-desc", "{row.policy_label}: {row.reason}" }
-                        div { class: "ws-row-desc", "{row.when_label}" }
+                        div { class: "ws-row-desc", {crate::os_words::words(&row.when_label)} }
                     }
                     div { class: "ws-row-control",
                         Pill { label: row.action_label.clone(), tone: row.tone }
@@ -2426,22 +2429,22 @@ pub(crate) fn AgentRow(agent: AgentRowView) -> Element {
                 if let Some(account) = &agent.account {
                     div { class: "ws-row-desc", "Billed to {account}" }
                 } else if let Some(note) = &agent.account_note {
-                    div { class: "ws-row-desc", "{note}" }
+                    div { class: "ws-row-desc", {crate::os_words::words(&note)} }
                 }
                 if let Some(fix) = &agent.fix {
-                    div { class: "caption warn", "{fix}" }
+                    div { class: "caption warn", {crate::os_words::words(&fix)} }
                 }
                 if let Some(how) = &agent.install_method {
                     div { class: "ws-row-desc", "Installed with {how}" }
                 }
                 if let Some(line) = &agent.update_line {
-                    div { class: "ws-row-desc", "{line}" }
+                    div { class: "ws-row-desc", {crate::os_words::words(&line)} }
                 }
                 if let Some(note) = &agent.update_note {
-                    div { class: "caption", "{note}" }
+                    div { class: "caption", {crate::os_words::words(&note)} }
                 }
                 if let Some(note) = &agent.subagents_note {
-                    div { class: "caption", "{note}" }
+                    div { class: "caption", {crate::os_words::words(&note)} }
                 }
                 if let Some(install) = &agent.install {
                     div { class: "install",
@@ -2469,7 +2472,7 @@ pub(crate) fn AgentRow(agent: AgentRowView) -> Element {
                                 }
                             }
                         }
-                        div { class: "caption", "{install.refresh_hint}" }
+                        div { class: "caption", {crate::os_words::words(&install.refresh_hint)} }
                     }
                 }
             }
@@ -2794,7 +2797,7 @@ fn ShellSection(view: TerminalSettingsView) -> Element {
                 onsave: move |()| terminal_settings(TerminalSettingsInput::SaveArgs),
                 onreset: move |()| terminal_settings(TerminalSettingsInput::UseDefaultArgs),
             }
-            div { class: "ws-row-desc tm-note", "{view.explanation}" }
+            div { class: "ws-row-desc tm-note", {crate::os_words::words(&view.explanation)} }
         }
         if let Some(row) = view.pages.clone() {
             SettingsSection { title: "Pages".to_owned(),
@@ -2835,7 +2838,7 @@ fn PagesRow(row: TerminalPagesRowView, enabled: bool, disabled_reason: Option<St
             }
         }
         if let Some(error) = &row.error {
-            div { class: "ws-error", role: "alert", "{error}" }
+            div { class: "ws-error", role: "alert", {crate::os_words::words(&error)} }
         }
     }
 }
@@ -2933,7 +2936,7 @@ fn ShellRow(
         div { class: if enabled { "ws-row" } else { "ws-row disabled" }, "data-row": "{id}",
             div { class: "ws-row-text",
                 div { id: "{title_id}", class: "ws-row-title", "{row.label}" }
-                div { id: "{desc_id}", class: "ws-row-desc", "{row.help}" }
+                div { id: "{desc_id}", class: "ws-row-desc", {crate::os_words::words(&row.help)} }
                 div { class: "ws-row-meta",
                     span { class: "ws-source", "{row.current}" }
                     if row.can_reset {
@@ -2947,7 +2950,7 @@ fn ShellRow(
                     }
                 }
                 if let Some(error) = &row.error {
-                    div { id: "{error_id}", class: "ws-error", role: "alert", "{error}" }
+                    div { id: "{error_id}", class: "ws-error", role: "alert", {crate::os_words::words(&error)} }
                 }
             }
             div { class: "ws-row-control",
@@ -3204,7 +3207,7 @@ fn FontRow(id: String, row: FontRowView, onchoose: EventHandler<FontPick>) -> El
                             }
                         },
                     }
-                    span { id: "{id}-custom-help", class: "ws-row-desc", "{row.custom_help}" }
+                    span { id: "{id}-custom-help", class: "ws-row-desc", {crate::os_words::words(&row.custom_help)} }
                 }
             }
         }

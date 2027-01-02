@@ -1,19 +1,19 @@
 //! `ot triage --agent`: start an agent's own CLI in this terminal on a triage folder, for when the app
 //! will not start (plan 01a2c5bb).
 //!
-//! `ot` becomes the CLI (`exec`), so the terminal, Ctrl+C and the exit status are the agent's own. No
-//! shell is involved: the prompt is one argument, whatever is in it.
+//! `ot` becomes the CLI (`exec`; on Windows it waits for it), so the terminal, Ctrl+C and the exit status
+//! are the agent's own. No shell is involved: the prompt is one argument, whatever is in it.
 
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
-use std::os::unix::fs::PermissionsExt as _;
-use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use anyhow::bail;
 use ot_client::domain::secret_shape::redact;
+use ot_platform::program;
 use ot_triage::PLAYBOOK;
+
+use crate::os::become_program;
 
 /// An agent CLI that can triage. The program and how to install it are those of its driver in
 /// `ot-agents`, which `ot` does not link; a test keeps them the same.
@@ -71,22 +71,18 @@ impl Cli {
 
     /// Where it is: the override, else the first on `PATH`, else where its installer puts it.
     fn find(&self) -> Option<PathBuf> {
-        let program = std::env::var_os(self.override_env)
+        let named = std::env::var_os(self.override_env)
             .filter(|program| !program.is_empty())
             .map_or_else(|| PathBuf::from(self.program), PathBuf::from);
-        if program.components().count() > 1 {
-            // Absolute, as the CLI is started from the triage folder.
-            return is_executable(&program)
-                .then(|| std::path::absolute(&program).unwrap_or(program));
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let mut found = program::find(&named, &path);
+        if found.is_none() && named.components().count() == 1 {
+            found = ot_client::well_known_dirs(ot_platform::home_dir().as_deref())
+                .into_iter()
+                .find_map(|dir| program::find_in(&dir, &named));
         }
-        let home = std::env::var_os("HOME").map(PathBuf::from);
-        std::env::var_os("PATH")
-            .iter()
-            .flat_map(std::env::split_paths)
-            .chain(ot_client::well_known_dirs(home.as_deref()))
-            .map(|dir| dir.join(&program))
-            .find(|file| is_executable(file))
-            .map(|file| std::path::absolute(&file).unwrap_or(file))
+        // Absolute, as the CLI is started from the triage folder.
+        found.map(|file| std::path::absolute(&file).unwrap_or(file))
     }
 
     /// The arguments of an interactive session that begins with `prompt`. Each names the mode that
@@ -115,11 +111,6 @@ impl Cli {
         args.push(prompt.into());
         args
     }
-}
-
-fn is_executable(file: &Path) -> bool {
-    file.metadata()
-        .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
 }
 
 /// The CLI `--agent` asks for and where it is; with no name, the only one installed.
@@ -178,20 +169,22 @@ pub(crate) fn prompt(summary: &str, home: &str) -> String {
     )
 }
 
-/// Become the CLI at `program`, working in `folder`. It returns only when that fails.
+/// Become the CLI at `program`, working in `folder`. Returns when that fails, and on Windows with the
+/// code the CLI ended with.
 pub(crate) fn start(
     cli: &Cli,
     program: &OsStr,
     folder: &Path,
     model: Option<&str>,
     prompt: &str,
-) -> std::io::Error {
-    Command::new(program)
+) -> std::io::Result<i32> {
+    let mut command = program::command(program, None);
+    command
         .args(cli.args(folder, model, prompt))
         .current_dir(folder)
         // `current_dir` leaves the shell's PWD, which some programs trust over the real one.
-        .env("PWD", folder)
-        .exec()
+        .env("PWD", folder);
+    become_program(command)
 }
 
 #[cfg(test)]

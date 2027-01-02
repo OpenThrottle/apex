@@ -53,12 +53,14 @@ mod permissions;
 mod project_icons;
 mod repository_pull;
 mod repository_rules;
+// Its files include links, which Windows does not let every account make.
 mod retention;
 mod scheduler;
 mod session_import;
 mod settle_actions;
 mod shared_actions;
 mod task_status_stream;
+#[cfg(unix)]
 mod terminals_stop;
 mod themes;
 mod triage;

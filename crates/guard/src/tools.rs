@@ -7,6 +7,7 @@
 
 use serde_json::Value;
 
+use crate::powershell;
 use crate::shell::{self, Command};
 
 /// A tool call reduced to what the rules judge.
@@ -41,6 +42,23 @@ const SHELL_TOOLS: &[&str] = &[
     "terminal",
     "command",
 ];
+
+/// Shell tools that say they run PowerShell or `cmd`.
+const WINDOWS_SHELL_TOOLS: &[&str] = &["powershell", "pwsh", "cmd"];
+
+/// The simple commands of `line`, given to the shell tool `name`. On Windows most agents call their
+/// tool `shell` and run PowerShell or `cmd` in it, some Git's bash: a line is then read both ways.
+fn read_line(name: &str, line: &str) -> Vec<Command> {
+    if WINDOWS_SHELL_TOOLS.contains(&name) {
+        return powershell::parse(line);
+    }
+    let (mut commands, rest) = shell::read(line);
+    if cfg!(windows) {
+        // Neither of the two has heredocs: a body is text to all that can run the line.
+        commands.extend(powershell::parse(&rest));
+    }
+    commands
+}
 
 const WRITE_TOOLS: &[&str] = &[
     "write",
@@ -118,6 +136,11 @@ fn command_line(input: &Value) -> Option<String> {
             {
                 argv.get(2).map(|script| (*script).to_owned())
             } else {
+                if cfg!(windows)
+                    && let Some(script) = windows_script(&argv)
+                {
+                    return Some(script);
+                }
                 // Each item is one word already: quote it so the parser keeps it whole.
                 Some(
                     argv.iter()
@@ -129,6 +152,22 @@ fn command_line(input: &Value) -> Option<String> {
         }
         _ => None,
     }
+}
+
+/// The script of `["powershell.exe", "-Command", "…"]` or `["cmd", "/c", "…"]`.
+fn windows_script(argv: &[&str]) -> Option<String> {
+    let program = argv.first()?.rsplit(['/', '\\']).next()?;
+    let program = program.to_ascii_lowercase();
+    let flags: &[&str] = match program.trim_end_matches(".exe") {
+        "powershell" | "pwsh" => &["-command", "-c"],
+        "cmd" => &["/c", "/k"],
+        "bash" | "sh" => &["-c", "-lc"],
+        _ => return None,
+    };
+    let at = argv
+        .iter()
+        .position(|word| flags.contains(&word.to_ascii_lowercase().as_str()))?;
+    Some(argv.get(at + 1..)?.join(" "))
 }
 
 /// The files an `apply_patch` body adds, changes, deletes or moves to.
@@ -156,11 +195,11 @@ pub(crate) fn read_call(tool: &str, input: &Value) -> Call {
         .iter()
         .find_map(|key| input.get(*key).and_then(Value::as_str))
         .map(str::to_owned);
-    if SHELL_TOOLS.contains(&name.as_str())
+    if (SHELL_TOOLS.contains(&name.as_str()) || WINDOWS_SHELL_TOOLS.contains(&name.as_str()))
         && let Some(line) = command_line(input)
     {
         return Call {
-            kind: Kind::Shell(shell::parse(&line)),
+            kind: Kind::Shell(read_line(&name, &line)),
             cwd,
         };
     }
@@ -192,7 +231,10 @@ pub(crate) fn read_call(tool: &str, input: &Value) -> Call {
     {
         let base = input.get("path").and_then(Value::as_str);
         paths.push(match base {
-            Some(base) if !pattern.starts_with('/') && !pattern.starts_with('~') => {
+            Some(base)
+                if !std::path::Path::new(pattern).is_absolute()
+                    && !pattern.starts_with(['/', '~']) =>
+            {
                 format!("{}/{pattern}", base.trim_end_matches('/'))
             }
             _ => pattern.to_owned(),

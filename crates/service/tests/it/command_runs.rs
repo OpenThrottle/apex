@@ -1,9 +1,7 @@
 //! Command runs (plan 735b50a9): an automation's shell line run by `otd` in the login shell, without
 //! an agent. The lines are real processes; the clock is the scheduler tests' manual one.
 
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
-use std::process::Command;
 use std::time::Duration;
 
 use ot_api::AutomationRunStarted;
@@ -46,14 +44,17 @@ fn log_of(run: &AutomationRun) -> anyhow::Result<String> {
         .as_ref()
         .and_then(|command| command.log_path.clone())
         .ok_or_else(|| anyhow::anyhow!("no log"))?;
-    let mode = std::fs::metadata(&path)?.permissions().mode();
-    assert_eq!(mode & 0o777, 0o600, "only the user reads it");
+    #[cfg(unix)]
+    assert_eq!(
+        ot_platform::files::mode(&std::fs::metadata(&path)?),
+        Some(0o600),
+        "only the user reads it"
+    );
     Ok(std::fs::read_to_string(path)?)
 }
 
 fn alive(pid: &str) -> anyhow::Result<bool> {
-    let out = Command::new("kill").args(["-0", pid]).output()?;
-    Ok(out.status.success())
+    Ok(ot_platform::process::is_running(pid.parse()?))
 }
 
 /// What the line wrote to `name` once it is there.
@@ -180,10 +181,16 @@ async fn every_trigger_writes_an_event_file_that_goes_a_week_later_once_its_run_
             "dueAt": due.to_iso(),
         })
     );
-    let mode = |path: &Path| -> anyhow::Result<u32> {
-        Ok(std::fs::metadata(path)?.permissions().mode() & 0o777)
-    };
-    assert_eq!((mode(&file(&done))?, mode(&events)?), (0o600, 0o700));
+    #[cfg(unix)]
+    {
+        let mode = |path: &Path| -> anyhow::Result<Option<u32>> {
+            Ok(ot_platform::files::mode(&std::fs::metadata(path)?))
+        };
+        assert_eq!(
+            (mode(&file(&done))?, mode(&events)?),
+            (Some(0o600), Some(0o700))
+        );
+    }
 
     // One that is still running when its week is over.
     let mut waits = command(&rig, "until [ -e go ]; do sleep 0.05; done");
@@ -226,7 +233,13 @@ async fn cancelling_a_command_ends_the_child_it_started() -> anyhow::Result<()> 
     let work = rig.base().join("work");
     let run = run_now(
         &rig,
-        command(&rig, "sleep 300 & echo $! > child.pid; wait; echo survived"),
+        command(
+            &rig,
+            &format!(
+                "sleep 300 & {} > child.pid; wait; echo survived",
+                ot_platform::shell::print_pid("$!")
+            ),
+        ),
     )
     .await?;
     let child = written(&work, "child.pid").await?;
@@ -251,9 +264,11 @@ async fn a_command_past_its_timeout_is_killed_with_a_child_that_ignores_the_poli
 -> anyhow::Result<()> {
     let rig = Rig::start("success").await?;
     let work = rig.base().join("work");
-    let line =
-        "sh -c 'trap \"\" TERM; echo $$ > child.pid; while :; do sleep 1; done' & wait; sleep 300";
-    let mut draft = command(&rig, line);
+    let line = format!(
+        "sh -c 'trap \"\" TERM; {} > child.pid; while :; do sleep 1; done' & wait; sleep 300",
+        ot_platform::shell::print_pid("$$")
+    );
+    let mut draft = command(&rig, &line);
     draft["timeoutMinutes"] = json!(1);
     let run = run_now(&rig, draft).await?;
     let child = written(&work, "child.pid").await?;
@@ -273,8 +288,11 @@ async fn a_command_past_its_timeout_is_killed_with_a_child_that_ignores_the_poli
 async fn a_shutdown_stops_the_command_and_leaves_its_run_open() -> anyhow::Result<()> {
     let rig = Rig::start("success").await?;
     let work = rig.base().join("work");
-    let line = "sleep 300 & echo $! > child.pid; wait";
-    let run = run_now(&rig, command(&rig, line)).await?;
+    let line = format!(
+        "sleep 300 & {} > child.pid; wait",
+        ot_platform::shell::print_pid("$!")
+    );
+    let run = run_now(&rig, command(&rig, &line)).await?;
     let child = written(&work, "child.pid").await?;
     rig.service.stop_commands().await;
     assert_gone(&child).await?;
@@ -298,7 +316,10 @@ async fn a_new_worktree_is_made_for_each_run_and_cleaned_up_but_never_while_it_r
     let primary = base.join("work");
     git(&primary, &["init", "-q", "-b", "main"])?;
     std::fs::write(primary.join("a.txt"), "a")?;
-    let setup = format!("pwd >> '{}'", base.join("setup.log").display());
+    let setup = format!(
+        r#"{{ cygpath -m "$PWD" 2>/dev/null || pwd; }} >> '{}'"#,
+        base.join("setup.log").display()
+    );
     std::fs::create_dir_all(primary.join(".openthrottle"))?;
     std::fs::write(
         primary.join(".openthrottle/worktree.json"),
@@ -324,7 +345,7 @@ async fn a_new_worktree_is_made_for_each_run_and_cleaned_up_but_never_while_it_r
     // Only the first run finds no `first` folder to make, and waits while `hold` is there.
     let (hold, first) = (base.join("hold"), base.join("first"));
     let line = format!(
-        "cat a.txt; pwd; if mkdir '{}' 2>/dev/null; then while [ -e '{}' ]; do sleep 0.1; done; fi",
+        r#"cat a.txt; {{ cygpath -m "$PWD" 2>/dev/null || pwd; }}; if mkdir '{}' 2>/dev/null; then while [ -e '{}' ]; do sleep 0.1; done; fi"#,
         first.display(),
         hold.display()
     );

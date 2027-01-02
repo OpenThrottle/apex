@@ -16,6 +16,13 @@ async fn import(store: &Store, snapshot: &Snapshot) -> anyhow::Result<Summary> {
     import_with(store, snapshot, Checkouts::Trust).await
 }
 
+/// Where v1 has the repository.
+const WIDGETS: &str = if cfg!(windows) {
+    "C:/work/widgets"
+} else {
+    "/work/widgets"
+};
+
 fn id(n: u32) -> String {
     format!("00000000-0000-4000-8000-{n:012}")
 }
@@ -127,7 +134,7 @@ fn snapshot() -> Snapshot {
             id: id(910),
             repository_id: id(900),
             kind: "primary".to_owned(),
-            path: "/work/widgets".to_owned(),
+            path: WIDGETS.to_owned(),
             display_name: "widgets".to_owned(),
             foreign_skill_injection: true,
             created_at: 1,
@@ -844,7 +851,7 @@ async fn a_v1_snapshot_lands_with_v1_ids_and_every_row_accounted_for() -> Result
     assert_eq!(run.try_get::<String, _>("status")?, "STALE");
     assert_eq!(
         run.try_get::<Option<String>, _>("checkout")?.as_deref(),
-        Some("/work/widgets")
+        Some(WIDGETS)
     );
     assert_eq!(
         run.try_get::<Option<String>, _>("checkout_id")?,
@@ -1192,6 +1199,11 @@ fn git_repo(path: &std::path::Path, origin: Option<&str>) -> Result {
     Ok(())
 }
 
+/// How the store writes the path of a checkout.
+fn stored(path: &std::path::Path) -> anyhow::Result<String> {
+    Ok(ot_store::domain::normalize_path(&path.to_string_lossy())?)
+}
+
 async fn checkouts_of(store: &Store) -> anyhow::Result<Vec<(String, String)>> {
     let rows = sqlx::query("SELECT path, kind FROM repository_checkouts ORDER BY path")
         .fetch_all(store.pool())
@@ -1217,7 +1229,7 @@ async fn a_primary_that_is_not_a_git_work_tree_is_skipped_and_the_real_one_kept(
     let summary = import_with(&store, &snapshot, Checkouts::Verify).await?;
     assert_eq!(
         checkouts_of(&store).await?,
-        [(clone.to_string_lossy().into_owned(), "primary".to_owned())]
+        [(stored(&clone)?, "primary".to_owned())]
     );
     let table = summary
         .table("repository_checkouts")
@@ -1253,10 +1265,7 @@ async fn a_primary_with_another_repositorys_origin_or_a_missing_folder_is_skippe
     let summary = import_with(&store, &snapshot, Checkouts::Verify).await?;
     assert_eq!(
         checkouts_of(&store).await?,
-        [(
-            matching.to_string_lossy().into_owned(),
-            "primary".to_owned()
-        )]
+        [(stored(&matching)?, "primary".to_owned())]
     );
     let table = summary
         .table("repository_checkouts")
@@ -1285,8 +1294,8 @@ async fn two_valid_primaries_import_as_one_primary_and_a_worktree() -> Result {
     assert_eq!(
         checkouts_of(&store).await?,
         [
-            (first.to_string_lossy().into_owned(), "primary".to_owned()),
-            (second.to_string_lossy().into_owned(), "worktree".to_owned()),
+            (stored(&first)?, "primary".to_owned()),
+            (stored(&second)?, "worktree".to_owned()),
         ]
     );
     let table = summary
@@ -1679,7 +1688,7 @@ fn job_run(n: u32, job: u32, status: &str, trigger: &str) -> v1::ScheduledJobRun
         exit_code: None,
         error_message: None,
         repository_checkout_id: Some(id(910)),
-        resolved_cwd: Some("/work/widgets".to_owned()),
+        resolved_cwd: Some(WIDGETS.to_owned()),
         usage_limit_type: None,
         usage_limit_resets_at: None,
         scheduled_for: Some(3_000),
@@ -1908,7 +1917,7 @@ async fn v1_scheduled_jobs_import_disabled_with_their_cron_mapped_and_runs_as_hi
     );
     assert_eq!(
         limited.get::<Option<String>, _>("checkout_path").as_deref(),
-        Some("/work/widgets")
+        Some(WIDGETS)
     );
     assert_eq!(limited.get::<i64, _>("scheduled_for"), 3_000);
     Ok(())

@@ -1,7 +1,6 @@
 //! Continue on another machine (plan 01a2a1cb, R13): two real `otd`s, one linked to the other
 //! the way Settings › Machines does it, and a thread moved from the first to the second.
 
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -44,7 +43,7 @@ async fn start(dir: &Path) -> anyhow::Result<Daemon> {
         &fake,
         format!("#!/bin/sh\n{}exec sleep 60\n", common::FAKE_CLI_PROBE),
     )?;
-    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755))?;
+    ot_platform::files::set_mode(&fake, 0o755)?;
     Daemon::start_with_env(dir, FAST, &[], &[("OT_CLAUDE_BIN", fake.as_path())]).await
 }
 

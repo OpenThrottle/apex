@@ -143,7 +143,7 @@ impl AgentDriver for Fake {
         let model = self.reported_model.unwrap_or("");
         let during = self.during;
         Ok(CommandSpec {
-            program: "/bin/sh".into(),
+            program: ot_platform::shell::sh_here().into(),
             args: vec![
                 "-c".into(),
                 format!("{during}\necho work > work.txt; printf 'session s-1 {model}\\ndone\\n'")
@@ -261,7 +261,7 @@ impl AgentDriver for Adder {
             String::new()
         };
         Ok(CommandSpec {
-            program: "/bin/sh".into(),
+            program: ot_platform::shell::sh_here().into(),
             args: vec![
                 "-c".into(),
                 format!("{wait}echo work > work.txt; printf 'session s-1\\ndone\\n'").into(),
@@ -318,7 +318,7 @@ pub(crate) struct Fixture {
 impl Fixture {
     pub(crate) async fn new() -> anyhow::Result<Self> {
         let dir = tempfile::tempdir()?;
-        let root = dir.path().canonicalize()?;
+        let root = ot_platform::files::canonicalize(dir.path())?;
         let repo = root.join("repo");
         std::fs::create_dir_all(&repo)?;
         git(&repo, &["init", "-q", "-b", "main"])?;
@@ -1868,8 +1868,6 @@ async fn run_failing_at_the_squash(
     plan: PlanId,
     options: StartOptions,
 ) -> anyhow::Result<ot_store::domain::PlanRun> {
-    use std::os::unix::fs::PermissionsExt;
-
     let repo = fx.root.join("repo");
     let hooks = repo.join(".git/hooks");
     std::fs::create_dir_all(&hooks)?;
@@ -1879,7 +1877,7 @@ async fn run_failing_at_the_squash(
     )?;
     let hook = hooks.join("prepare-commit-msg");
     std::fs::write(&hook, "#!/bin/sh\n! grep -q '^- ' \"$1\"\n")?;
-    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755))?;
+    ot_platform::files::set_mode(&hook, 0o755)?;
     let forge = Arc::new(FakeForge::new(None));
     let run = run_named(fx, plan, options, Namer::new("first-name"), forge.clone()).await?;
     std::fs::remove_file(&hook)?;
@@ -2466,8 +2464,8 @@ async fn a_rerun_of_plan_01a29f20s_shape_continues_the_open_pull_request() -> an
         "the worktree did not start on run B's commits"
     );
     assert_ne!(
-        std::fs::canonicalize(read("top")?.trim())?,
-        fx.root.join("repo").canonicalize()?
+        ot_platform::files::canonicalize(read("top")?.trim())?,
+        ot_platform::files::canonicalize(fx.root.join("repo"))?
     );
     Ok(())
 }
@@ -3302,7 +3300,7 @@ impl Fixture {
         let socket = self.root.join("otd.sock");
         self.run_configured(plan, driver, |config| {
             config.mcp.browser = browser.then(|| BrowserMcp {
-                command: "/bin/sh".into(),
+                command: ot_platform::shell::sh_here(),
                 socket,
             });
         })
@@ -3402,7 +3400,7 @@ async fn a_loop_run_gets_the_core_ot_tools_unless_its_plan_adds_sets() -> anyhow
         let run = fx
             .run_configured(plan, Arc::clone(&driver), |config| {
                 config.mcp.builtin = Some(ot_agents::mcp::BuiltinMcp {
-                    command: "/bin/sh".into(),
+                    command: ot_platform::shell::sh_here(),
                     socket,
                 });
             })
@@ -3667,7 +3665,7 @@ impl AgentDriver for Replier {
         let (shell, _) = self.turns.get(*asked).ok_or("no turn left")?;
         *asked += 1;
         Ok(CommandSpec {
-            program: "/bin/sh".into(),
+            program: ot_platform::shell::sh_here().into(),
             args: vec!["-c".into(), format!("{shell}\necho done").into()],
             cwd: request.cwd.clone(),
             env: Vec::new(),
@@ -3842,8 +3840,6 @@ async fn a_validation_fix_keeps_the_tasks_own_summary_and_adds_the_fix() -> anyh
 
 #[tokio::test]
 async fn a_commit_fix_keeps_the_tasks_own_summary_and_adds_the_fix() -> anyhow::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-
     let fx = Fixture::new().await?;
     let hooks = fx.root.join("repo/.git/hooks");
     std::fs::create_dir_all(&hooks)?;
@@ -3852,7 +3848,7 @@ async fn a_commit_fix_keeps_the_tasks_own_summary_and_adds_the_fix() -> anyhow::
         &hook,
         "#!/bin/sh\ntest -f fixed.txt || { echo 'lint failed' >&2; exit 1; }\n",
     )?;
-    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755))?;
+    ot_platform::files::set_mode(&hook, 0o755)?;
     let ended = fx
         .run_replies(
             &[
@@ -4558,8 +4554,6 @@ async fn fix_turns_that_change_nothing_use_up_the_attempts_and_block_the_plan() 
 #[tokio::test]
 async fn a_fix_turn_that_rebased_or_was_refused_blocks_without_another_gate() -> anyhow::Result<()>
 {
-    use std::os::unix::fs::PermissionsExt;
-
     for fix in [
         "echo ok > generated.txt; \
          git update-ref refs/heads/main \"$(git commit-tree 'main^{tree}' -p main -m moved)\"; \
@@ -4571,7 +4565,7 @@ async fn a_fix_turn_that_rebased_or_was_refused_blocks_without_another_gate() ->
         let hook = fx.root.join("repo/.git/hooks/pre-commit");
         std::fs::create_dir_all(hook.parent().context("no hooks folder")?)?;
         std::fs::write(&hook, "#!/bin/sh\ntest ! -e refused.txt\n")?;
-        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755))?;
+        ot_platform::files::set_mode(&hook, 0o755)?;
         let gate = head_logging_gate(&fx, "test -f generated.txt");
         let plan = fx.plan_of(&["Only"], Some(gate)).await?;
         let ended = fx
@@ -5355,13 +5349,11 @@ async fn run_with_hook(
     script: &str,
     generator: Option<Arc<dyn Generator>>,
 ) -> anyhow::Result<(ot_store::domain::PlanRun, Arc<Fake>)> {
-    use std::os::unix::fs::PermissionsExt;
-
     let hooks = fx.root.join("repo/.git/hooks");
     std::fs::create_dir_all(&hooks)?;
     let file = hooks.join(hook);
     std::fs::write(&file, script)?;
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755))?;
+    ot_platform::files::set_mode(&file, 0o755)?;
     let run = PlanRuns::new(fx.store.clone(), fx.jobs.clone())
         .start(
             plan,

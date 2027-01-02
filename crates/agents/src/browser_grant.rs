@@ -211,4 +211,12 @@ impl SecretStore for GrantSecrets<'_> {
     fn delete(&self, secret_ref: &str) -> Result<(), SecretError> {
         self.inner.delete(secret_ref)
     }
+
+    fn name(&self) -> &'static str {
+        self.inner.name()
+    }
+
+    fn check(&self) -> Result<(), SecretError> {
+        self.inner.check()
+    }
 }

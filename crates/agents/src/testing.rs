@@ -1,5 +1,7 @@
 //! Checks every driver's tests run against its decoder: the [`Decoder`] contract, proved per CLI.
 
+use std::path::PathBuf;
+
 use crate::{AgentEvent, Decoder, Outcome, UsageLimit};
 
 /// Decode `lines` and return the usage limit the run ended on.
@@ -55,6 +57,12 @@ fn finished_outcome(decoder: &mut dyn Decoder, lines: &[&str]) -> Outcome {
         (Some(outcome), None) => outcome.clone(),
         _ => panic!("expected exactly one Finished, got {events:?}"),
     }
+}
+
+/// A made-up folder to run in, absolute on this system.
+#[must_use]
+pub fn work_dir() -> PathBuf {
+    PathBuf::from(if cfg!(windows) { "C:/work" } else { "/work" })
 }
 
 /// A stand-in for 1Password's `op`, for tests of anything that reads a secret: a shell script in a

@@ -240,6 +240,7 @@ fn only_a_run_that_needs_the_extension_loads_it() -> anyhow::Result<()> {
 }
 
 /// The extension's edit guard, run with `node` when there is one (Pi needs it, the gate does not).
+#[cfg(unix)]
 #[test]
 fn accept_edits_confines_edits_to_the_runs_folders() -> anyhow::Result<()> {
     let node = std::process::Command::new("node").arg("--version").output();

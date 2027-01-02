@@ -52,7 +52,8 @@ async fn an_upload_is_stored_under_home_and_read_back() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let home = dir.path().join("home");
     std::fs::create_dir_all(&home)?;
-    let otd = Daemon::start_with_env(dir.path(), FAST, &[], &[("HOME", &home)]).await?;
+    let otd =
+        Daemon::start_with_env(dir.path(), FAST, &[], &[(ot_platform::HOME_VAR, &home)]).await?;
     let client = otd.unix().await?;
 
     // The name says GIF and carries a path; the bytes are a PNG, and they win.
@@ -72,15 +73,14 @@ async fn an_upload_is_stored_under_home_and_read_back() -> anyhow::Result<()> {
     assert_eq!(files(&folder)?, [format!("{}.png", attachment.id)]);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt as _;
         let file = folder.join(format!("{}.png", attachment.id));
         assert_eq!(
-            std::fs::metadata(&file)?.permissions().mode() & 0o777,
-            0o600
+            ot_platform::files::mode(&std::fs::metadata(&file)?),
+            cfg!(unix).then_some(0o600)
         );
         assert_eq!(
-            std::fs::metadata(&folder)?.permissions().mode() & 0o777,
-            0o700
+            ot_platform::files::mode(&std::fs::metadata(&folder)?),
+            cfg!(unix).then_some(0o700)
         );
     }
 
@@ -392,7 +392,6 @@ fn recorded_stdout(name: &str) -> anyhow::Result<String> {
 async fn a_sent_image_reaches_claude_staged_and_is_kept_by_its_turn() -> anyhow::Result<()> {
     use ot_client::TurnSettings;
     use ot_client::domain::{CheckoutKind, NewCheckout, NewRepository, TurnStatus};
-    use std::os::unix::fs::PermissionsExt as _;
 
     let dir = tempfile::tempdir()?;
     let home = dir.path().join("home");
@@ -417,12 +416,15 @@ async fn a_sent_image_reaches_claude_staged_and_is_kept_by_its_turn() -> anyhow:
             plain = dir.path().join("plain.out").display(),
         ),
     )?;
-    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755))?;
+    ot_platform::files::set_mode(&fake, 0o755)?;
     let otd = Daemon::start_with_env(
         dir.path(),
         FAST,
         &[],
-        &[("HOME", &home), ("OT_CLAUDE_BIN", fake.as_path())],
+        &[
+            (ot_platform::HOME_VAR, &home),
+            ("OT_CLAUDE_BIN", fake.as_path()),
+        ],
     )
     .await?;
     let client = otd.unix().await?;
@@ -560,7 +562,6 @@ async fn a_sent_image_reaches_claude_staged_and_is_kept_by_its_turn() -> anyhow:
 async fn a_pdf_and_a_zip_are_staged_for_the_turn_and_removed_after_it() -> anyhow::Result<()> {
     use ot_client::TurnSettings;
     use ot_client::domain::{CheckoutKind, NewCheckout, NewRepository, TurnStatus};
-    use std::os::unix::fs::PermissionsExt as _;
 
     let dir = tempfile::tempdir()?;
     let home = dir.path().join("home");
@@ -584,12 +585,15 @@ async fn a_pdf_and_a_zip_are_staged_for_the_turn_and_removed_after_it() -> anyho
             plain = dir.path().join("plain.out").display(),
         ),
     )?;
-    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755))?;
+    ot_platform::files::set_mode(&fake, 0o755)?;
     let otd = Daemon::start_with_env(
         dir.path(),
         FAST,
         &[],
-        &[("HOME", &home), ("OT_CLAUDE_BIN", fake.as_path())],
+        &[
+            (ot_platform::HOME_VAR, &home),
+            ("OT_CLAUDE_BIN", fake.as_path()),
+        ],
     )
     .await?;
     let client = otd.unix().await?;
@@ -669,7 +673,10 @@ async fn a_pdf_and_a_zip_are_staged_for_the_turn_and_removed_after_it() -> anyho
         .parent()
         .and_then(Path::parent)
         .ok_or_else(|| anyhow::anyhow!("no folder"))?;
-    assert_eq!(staging.parent(), Some(folder.canonicalize()?.as_path()));
+    assert_eq!(
+        staging.parent(),
+        Some(ot_platform::files::canonicalize(&folder)?.as_path())
+    );
     for path in &listed {
         // Inside the turn's folder, whatever the client called it.
         assert_eq!(path.parent().and_then(Path::parent), Some(staging));
@@ -692,7 +699,13 @@ async fn a_pdf_and_a_zip_are_staged_for_the_turn_and_removed_after_it() -> anyho
 #[tokio::test]
 async fn a_driver_without_images_refuses_them() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
-    let otd = Daemon::start_with_env(dir.path(), FAST, &[], &[("HOME", dir.path())]).await?;
+    let otd = Daemon::start_with_env(
+        dir.path(),
+        FAST,
+        &[],
+        &[(ot_platform::HOME_VAR, dir.path())],
+    )
+    .await?;
     let client = otd.unix().await?;
     let image = client
         .attachment_upload("shot.png".to_owned(), Base64Bytes(png(32)))

@@ -33,7 +33,9 @@ impl UnshippedBranch {
     /// The folder to look for the branch's worktree in: [`Self::checkout`], unless it is the
     /// primary checkout, which no loop works in.
     pub(crate) fn worktree(&self, primary: &Path) -> Option<&str> {
-        let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let real = |path: &Path| {
+            ot_platform::files::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+        };
         self.checkout
             .as_deref()
             .filter(|c| real(Path::new(c)) != real(primary))
@@ -59,7 +61,9 @@ pub(crate) struct OpenPullRequestBranch {
 impl OpenPullRequestBranch {
     /// The folder to look for the branch's worktree in, unless it is the primary checkout.
     pub(crate) fn worktree(&self, primary: &Path) -> Option<&str> {
-        let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let real = |path: &Path| {
+            ot_platform::files::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+        };
         self.checkout
             .as_deref()
             .filter(|c| real(Path::new(c)) != real(primary))

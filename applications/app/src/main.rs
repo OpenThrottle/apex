@@ -32,6 +32,8 @@
 //!   windows of the last launch come back, with their tabs, places and sizes
 //!   (`app-cache/window-tabs.json`), or one window opens maximized. With it, or with
 //!   `OT_APP_SCRIPT`, one window opens and nothing is restored or saved.
+//! - `OT_APP_LOOK=windows|linux` makes a debug build offer and say what it does there, to look at from a
+//!   Mac (`ot_app_core::host_os`).
 //! - The text size (View menu, Cmd/Ctrl +, −, 0) is kept in `~/.openthrottle/apex/app-prefs.json`.
 //! - On macOS 26 the chat composer dictates on device (Cmd+Shift+M), through the SwiftUI app's
 //!   SpeechAnalyzer engine linked in as a static library (`build.rs`, `src/dictation.rs`).
@@ -96,6 +98,10 @@
 //!   logged to stderr; a step that cannot find its target ends the app with exit status 3, and a
 //!   step that does not parse stops it from starting (status 2).
 
+// An app, not a console program: no console window opens beside it. A debug build keeps one, for
+// what it prints.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 #[cfg(all(
     feature = "desktop",
     any(target_os = "macos", target_os = "windows", target_os = "linux")
@@ -141,7 +147,7 @@ mod native_browser;
 
 #[cfg(all(feature = "desktop", target_os = "macos"))]
 mod chords;
-#[cfg(all(feature = "desktop", target_os = "macos"))]
+#[cfg(all(feature = "desktop", any(target_os = "macos", windows)))]
 mod daemon_agent;
 #[cfg(all(feature = "desktop", target_os = "macos"))]
 mod landing;
@@ -154,10 +160,13 @@ mod image_clipboard;
 #[cfg(all(feature = "desktop", target_os = "macos"))]
 mod default_browser;
 
-#[cfg(all(feature = "desktop", target_os = "macos"))]
+#[cfg(all(feature = "desktop", any(target_os = "macos", windows)))]
 mod claude_code;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 mod cli_tools;
+
+#[cfg(all(feature = "desktop", windows))]
+mod links;
 
 #[cfg(target_os = "ios")]
 mod keychain;
@@ -272,7 +281,7 @@ fn image_clipboard() -> Option<ImageClipboard> {
 }
 
 fn home() -> PathBuf {
-    PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
+    ot_platform::home_dir().unwrap_or_default()
 }
 
 /// The data source a packaged build defaults to, baked in by `cargo xtask package-dioxus` (`daemon`
@@ -860,18 +869,33 @@ fn main() {
     ot_api::version::stamp(option_env!("OT_VERSION"), option_env!("OT_TRACK"));
     // Beside otd's logs: opened from the Dock, the app has no stderr anyone can read.
     ot_ui::log_panics(prefs_path().with_file_name("logs").join("app-panics.log"));
-    #[cfg(all(feature = "desktop", target_os = "macos"))]
+    // A launch for a link, while the app runs: the running one opens it.
+    #[cfg(all(feature = "desktop", windows))]
+    if links::hand_over() {
+        return;
+    }
+    #[cfg(all(feature = "desktop", any(target_os = "macos", windows)))]
     {
-        // Another computer's data needs no login item of this Mac's: leave it as it was.
+        // Another computer's data needs no login item of this one's: leave it as it was.
         if env_var("OT_SOURCE").as_deref() != Some("remote") {
             daemon_agent::start(&home());
         }
-        // The banner's Open Login Items… and Try Again reach the agent, when there is one.
         // Settings › Browser's Make OpenThrottle the default browser.
+        #[cfg(target_os = "macos")]
         ot_ui::set_default_browser_host(default_browser::HOST);
+        // Only an installed app: a build from a checkout would leave links that open nothing.
+        #[cfg(windows)]
+        if ot_api::version::track() != ot_api::version::Track::Dev
+            || daemon_agent::handle().is_some()
+        {
+            links::register(APP_ICON);
+            links::listen();
+            ot_ui::set_default_browser_host(links::HOST);
+        }
+        // The banner's Open Login Items… and Try Again reach the agent, when there is one.
         if daemon_agent::handle().is_some() {
             ot_ui::set_daemon_host(ot_ui::DaemonHost {
-                open_login_items: daemon_agent::open_login_items,
+                open_login_items: daemon_agent::open_login_settings,
                 try_again: daemon_agent::try_again,
                 restart: daemon_agent::restart,
             });
@@ -1061,12 +1085,13 @@ pub(crate) fn Root() -> Element {
             if key == windows::PRIMARY {
                 spawn(ot_ui::window_requests(|request| match request {
                     ot_ui::WindowRequest::Focus(window) => windows::show(window),
+                    ot_ui::WindowRequest::ComeForward => windows::show_last_used(),
                     ot_ui::WindowRequest::Open { tab, at } => windows::open_window_on(tab, at),
                     ot_ui::WindowRequest::Close(window) => windows::close(window),
                 }));
             }
         });
-        dioxus::desktop::use_muda_event_handler(move |event| {
+        let on_menu = move |event: &dioxus::desktop::muda::MenuEvent| {
             // Every window sees each menu event: only the front one acts on it.
             if !windows::is_front(key) {
                 return;
@@ -1131,7 +1156,10 @@ pub(crate) fn Root() -> Element {
                 // menu bar).
                 dioxus::desktop::window().close();
             }
-        });
+        };
+        dioxus::desktop::use_muda_event_handler(on_menu);
+        #[cfg(windows)]
+        menu::use_page_keys(on_menu);
         // Only the window in front speaks a thread to a screen reader.
         use_context_provider(|| ot_ui::InFront::new(move || windows::is_front(key)));
         dioxus::desktop::use_wry_event_handler(move |event, _| {
@@ -1250,16 +1278,15 @@ fn credentials_path_in_use() -> PathBuf {
     env_var("OT_REMOTE_CREDENTIALS").map_or_else(credentials_path, PathBuf::from)
 }
 
-/// The Welcome page's command-line tools installer; `ot cli install` makes symlinks, so Unix
-/// desktops only.
+/// The Welcome page's command-line tools installer; desktops only.
 fn cli_tools() -> Option<ot_ui::CliToolsHandle> {
-    #[cfg(all(unix, not(target_os = "ios")))]
+    #[cfg(all(any(unix, windows), not(target_os = "ios")))]
     {
         Some(ot_ui::CliToolsHandle(std::sync::Arc::new(
             cli_tools::BundledOt,
         )))
     }
-    #[cfg(not(all(unix, not(target_os = "ios"))))]
+    #[cfg(not(all(any(unix, windows), not(target_os = "ios"))))]
     {
         None
     }

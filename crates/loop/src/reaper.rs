@@ -244,7 +244,9 @@ impl Reaper {
                 continue;
             };
             let path = doomed.display().to_string();
-            match tokio::task::spawn_blocking(move || std::fs::remove_dir_all(doomed)).await {
+            match tokio::task::spawn_blocking(move || ot_platform::files::remove_tree(&doomed))
+                .await
+            {
                 Ok(Ok(())) => tracing::info!(path, "removed an unused worktree clone cache"),
                 Ok(Err(err)) => {
                     tracing::warn!(path, %err, "could not remove an unused worktree clone cache");
@@ -411,9 +413,10 @@ impl Reaper {
                 return Ok(None);
             }
             let doomed = target.clone();
-            let outcome = tokio::task::spawn_blocking(move || std::fs::remove_dir_all(doomed))
-                .await
-                .map_err(|err| StoreError::Invalid(err.to_string()))?;
+            let outcome =
+                tokio::task::spawn_blocking(move || ot_platform::files::remove_tree(&doomed))
+                    .await
+                    .map_err(|err| StoreError::Invalid(err.to_string()))?;
             drop(locked);
             match outcome {
                 Ok(()) => entry(
@@ -1079,6 +1082,11 @@ impl Reaper {
             return Ok(Err(SETTLE_SCRIPT_OPEN.to_owned()));
         }
         if *folder_exists && let Some(primary) = primary {
+            match worktree::remove_own_files(&self.git, Path::new(&checkout.path), cancel).await {
+                Ok(()) => {}
+                Err(GitError::Cancelled) => return Err(ReapError::Cancelled),
+                Err(err) => return Ok(Err(err.to_string())),
+            }
             // The repository's own approved `remove` command runs in place of git when it has
             // one (OT plan a2a61f62, decision 15); one that fails keeps the worktree.
             let remove_hash = self

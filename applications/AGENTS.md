@@ -6,7 +6,7 @@ a crate.
 
 | Folder | Binary | Role |
 | --- | --- | --- |
-| `daemon/` | `otd` | Owns the SQLite file, the job runner and agent runs; serves the `api` over a Unix socket and TCP+TLS (ADR-09, ADR-12) |
+| `daemon/` | `otd` | Owns the SQLite file, the job runner and agent runs; serves the `api` over a Unix socket (a named pipe on Windows) and TCP+TLS (ADR-09, ADR-12) |
 | `cli/` | `ot` | The command line; agent hooks run as `ot hook <event>` (ADR-05); `ot doctor` reports health, with one line per forge (CLI, sign-in, repositories using it; ADR-21) |
 | `mcp/` | `ot-mcp` | The MCP server over stdio, talking to `otd` through `ot-client` (ADR-03). Its tools are a core plus ten optional toolsets picked with `--toolsets` (all on by default; otd gives loop runs and delegated chats `none`, the core only): see its [README](mcp/README.md#toolsets) |
 | `app/` | `ot-app` | The Dioxus app shell over `ot-ui`: the only UI being built, for macOS, iOS, Linux and Windows. The SwiftUI app in `native/apple` is frozen (plan `9be2c046`, overriding ADR-22). `dx build --ios --no-default-features --features mobile` builds it for the iOS simulator. `OT_SOURCE=remote` connects it to a paired daemon (see [docs/remote-access.md](../docs/remote-access.md)) |
@@ -85,6 +85,13 @@ Packaged builds show real data, not the demo: the xtask bakes the source in at b
 the Dock or the home screen has no environment. macOS uses the local daemon; iOS devices, Linux and
 Windows use a paired one, and show the pairing screen (`ot_ui::PairingScreen`) until a code is pasted;
 the simulator reads this Mac's socket. An `OT_SOURCE` in the environment still wins.
+
+## The login entry (Windows)
+
+On Windows the app adds an entry to the user's `Run` key that starts `otdw` (`applications/daemon/src/otdw`),
+which runs `otd` without a window and again after a crash; `src/daemon_agent/windows.rs`, with the same states
+as macOS's (`src/daemon_agent/mac.rs`). `otd` must exit 0 on a deliberate stop there too. See
+[docs/windows.md](../docs/windows.md).
 
 ## Packaging and the login item (macOS)
 

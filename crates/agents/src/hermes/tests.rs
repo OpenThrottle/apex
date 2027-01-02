@@ -33,6 +33,7 @@ fn decode(lines: &[&str]) -> Vec<AgentEvent> {
     lines.iter().flat_map(|line| decoder.decode(line)).collect()
 }
 
+#[cfg(unix)]
 #[test]
 fn a_run_is_never_started_without_the_sandbox() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
@@ -51,7 +52,7 @@ fn a_run_is_never_started_without_the_sandbox() -> anyhow::Result<()> {
     assert_eq!(spec.program, guard::SANDBOX_EXEC);
     assert_eq!(spec.args[0], "-f");
     let profile = std::fs::read_to_string(&spec.args[1])?;
-    let skills = dir.path().canonicalize()?.join("home/.agents");
+    let skills = ot_platform::files::canonicalize(dir.path())?.join("home/.agents");
     assert!(
         profile.contains(&format!("(subpath \"{}\")", skills.display())),
         "{profile}"
@@ -508,6 +509,7 @@ fn only_a_run_with_allowed_commands_has_a_list_and_asks() -> anyhow::Result<()> 
 }
 
 /// A repository with skills in both places and a linked one, a worktree of it, and a home folder.
+#[cfg(unix)]
 fn tree(dir: &Path) -> std::io::Result<()> {
     for name in [
         "repo/skills/authored",
@@ -549,7 +551,7 @@ fn tree(dir: &Path) -> std::io::Result<()> {
 #[test]
 fn the_skills_of_the_run_are_guarded_wherever_they_are() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
-    let dir = dir.path().canonicalize()?;
+    let dir = ot_platform::files::canonicalize(dir.path())?;
     tree(&dir)?;
     let home = dir.join("home");
     let hermes = home.join(".hermes");

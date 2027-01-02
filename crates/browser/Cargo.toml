@@ -17,6 +17,7 @@ workspace = true
 cdp = ["dep:futures-util", "dep:serde_json", "dep:tokio", "dep:tokio-tungstenite"]
 
 [dependencies]
+ot-platform.workspace = true
 futures-util = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 thiserror.workspace = true

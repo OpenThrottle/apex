@@ -51,6 +51,7 @@ const UNSCOPED: &[&str] = &[
 /// only after reading its callers.
 const XTASK_EXEMPT: &[&str] = &[
     "xtask/src/apple.rs",
+    "xtask/src/check_windows.rs",
     "xtask/src/daemon_repro.rs",
     "xtask/src/dev_app.rs",
     "xtask/src/device_server.rs",

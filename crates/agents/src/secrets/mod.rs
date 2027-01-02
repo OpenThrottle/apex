@@ -2,9 +2,11 @@
 //! client secrets later (OT plan c95247a4).
 //!
 //! On macOS that is the login Keychain, as generic passwords under the service [`SERVICE`] with
-//! the secret's ref (`mcp/<instance id>/<field>`) as the account. Linux is for development and CI
-//! only (ADR-02): the daemon there refuses to save a secret rather than write one to disk, and tests
-//! use [`MemorySecretStore`]. The database keeps only the ref and a masked hint.
+//! the secret's ref (`mcp/<instance id>/<field>`) as the account. On Windows it is Credential
+//! Manager, as generic credentials named `<SERVICE>/<ref>` (plan 01a291c5); a value too long for one
+//! is split (`split_secrets.rs`). Linux is for development and CI only (ADR-02): the daemon there
+//! refuses to save a secret rather than write one to disk. Tests use [`MemorySecretStore`]. The
+//! database keeps only the ref and a masked hint.
 //!
 //! A saved value may instead be a 1Password reference (`op://vault/item/field`, plan 01a2c5bb):
 //! [`OnePasswordStore`] wraps the platform's store, keeps references in a file on every OS and
@@ -30,7 +32,7 @@ pub use one_password::{OnePasswordStore, REFERENCES_FILE};
 pub use op::OpCli;
 pub use reference::is_reference;
 
-/// The Keychain service every secret of the daemon is filed under.
+/// The service (on Windows the start of the name) every secret of the daemon is filed under.
 pub const SERVICE: &str = "dev.openthrottle.otd";
 
 /// A secret's value. Redacted in `Debug` and `Display`; read it with [`Self::expose`].
@@ -68,7 +70,7 @@ pub enum SecretError {
     /// This platform has no secure store, and the daemon will not write a secret to disk.
     #[error(
         "this platform has no secure secret store, and otd will not write a secret to disk \
-         (secrets are saved in the macOS Keychain)"
+         (secrets are saved in the macOS Keychain or Windows Credential Manager)"
     )]
     Unsupported,
     #[error("an empty secret cannot be saved")]
@@ -166,6 +168,18 @@ pub trait SecretStore: Send + Sync + fmt::Debug {
     /// # Errors
     /// The store's own failure.
     fn delete(&self, secret_ref: &str) -> Result<(), SecretError>;
+
+    /// What a user knows this store as.
+    fn name(&self) -> &'static str;
+
+    /// Whether the store answers, by looking up a ref nothing is saved under. It writes nothing, so
+    /// it does not prove that a secret can be saved.
+    ///
+    /// # Errors
+    /// [`SecretError::Unsupported`] where secrets cannot be kept, or the store's own failure.
+    fn check(&self) -> Result<(), SecretError> {
+        self.get("doctor/check").map(drop)
+    }
 }
 
 /// Run `f`, which reads `store`, on a thread that may block.
@@ -209,7 +223,7 @@ pub fn saved(
     }
 }
 
-fn value_status(value: Option<SecretValue>) -> SecretStatus {
+pub(crate) fn value_status(value: Option<SecretValue>) -> SecretStatus {
     value.map_or(SecretStatus::Missing, |_| SecretStatus::Value)
 }
 
@@ -261,6 +275,10 @@ impl SecretStore for MemorySecretStore {
         self.lock().remove(secret_ref);
         Ok(())
     }
+
+    fn name(&self) -> &'static str {
+        "this process's memory (lost when otd stops)"
+    }
 }
 
 /// The store of a platform with no secure one: nothing can be saved, so nothing is ever found.
@@ -282,6 +300,14 @@ impl SecretStore for RefusingSecretStore {
 
     fn delete(&self, _secret_ref: &str) -> Result<(), SecretError> {
         Ok(())
+    }
+
+    fn name(&self) -> &'static str {
+        "none"
+    }
+
+    fn check(&self) -> Result<(), SecretError> {
+        Err(SecretError::Unsupported)
     }
 }
 
@@ -331,10 +357,14 @@ impl SecretStore for KeychainSecretStore {
             Err(err) => Err(SecretError::Store(err.to_string())),
         }
     }
+
+    fn name(&self) -> &'static str {
+        "macOS Keychain"
+    }
 }
 
-/// The daemon's store: `inner`, or this platform's own (the Keychain on macOS, a refusing one
-/// elsewhere), with 1Password references kept in `data_dir` and read by `op`.
+/// The daemon's store: `inner`, or this platform's own (the Keychain on macOS, Credential Manager on
+/// Windows, a refusing one elsewhere), with 1Password references kept in `data_dir` and read by `op`.
 #[must_use]
 pub fn open_store(
     inner: Option<Arc<dyn SecretStore>>,
@@ -349,12 +379,19 @@ pub fn open_store(
 }
 
 /// This platform's own store, for raw values only.
-fn platform_store() -> Arc<dyn SecretStore> {
+#[must_use]
+pub fn platform_store() -> Arc<dyn SecretStore> {
     #[cfg(target_os = "macos")]
     {
         Arc::new(KeychainSecretStore)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        Arc::new(crate::split_secrets::SplitSecretStore::new(
+            crate::split_secrets::CredentialManager,
+        ))
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         Arc::new(RefusingSecretStore)
     }
@@ -399,6 +436,8 @@ mod tests {
             Err(SecretError::Unsupported)
         ));
         assert!(store.get("r")?.is_none());
+        assert!(matches!(store.check(), Err(SecretError::Unsupported)));
+        assert!(MemorySecretStore::new().check().is_ok());
         Ok(())
     }
 }

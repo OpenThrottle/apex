@@ -1,7 +1,6 @@
 //! Phone pairing and the TCP+TLS transport (ADR-10, ADR-15), against a real `otd`.
 
 use crate::common;
-use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 
 use crate::common::{Daemon, Timing, is_code};
@@ -14,8 +13,9 @@ const TIMING: Timing = Timing {
     stub_step_ms: 10,
 };
 
-fn mode(path: &std::path::Path) -> anyhow::Result<u32> {
-    Ok(std::fs::metadata(path)?.permissions().mode() & 0o777)
+#[cfg(unix)]
+fn mode(path: &std::path::Path) -> anyhow::Result<Option<u32>> {
+    Ok(ot_platform::files::mode(&std::fs::metadata(path)?))
 }
 
 /// A fingerprint that is well formed but is not the daemon's.
@@ -46,7 +46,7 @@ async fn a_client_learns_new_addresses_when_it_connects() -> anyhow::Result<()> 
         })
         .to_string(),
     )?;
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600))?;
+    ot_platform::files::set_mode(&file, 0o600)?;
 
     let connector = RemoteConnector::new(
         vec![otd.tcp.to_string()],
@@ -488,13 +488,18 @@ async fn plain_text_on_the_tcp_port_gets_nothing() -> anyhow::Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn the_socket_is_owner_only_and_the_tls_key_is_private() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let otd = Daemon::start(dir.path(), TIMING).await?;
-    assert_eq!(mode(&otd.socket)?, 0o600, "the Unix socket must be 0600");
-    assert_eq!(mode(&dir.path().join("tls/key.pem"))?, 0o600);
-    assert_eq!(mode(&dir.path().join("tls"))?, 0o700);
+    assert_eq!(
+        mode(&otd.socket)?,
+        Some(0o600),
+        "the Unix socket must be 0600"
+    );
+    assert_eq!(mode(&dir.path().join("tls/key.pem"))?, Some(0o600));
+    assert_eq!(mode(&dir.path().join("tls"))?, Some(0o700));
 
     // The certificate is kept: a restart presents the same fingerprint, so phones stay paired.
     let fingerprint = otd.fingerprint.clone();
@@ -504,6 +509,7 @@ async fn the_socket_is_owner_only_and_the_tls_key_is_private() -> anyhow::Result
     Ok(())
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_data_folder_the_daemon_creates_is_private() -> anyhow::Result<()> {
     // A folder the daemon creates is 0700.
@@ -511,11 +517,11 @@ async fn a_data_folder_the_daemon_creates_is_private() -> anyhow::Result<()> {
     let fresh = root.path().join("fresh/data");
     let otd = Daemon::start(&fresh, TIMING).await?;
     assert_eq!(
-        mode(&fresh)? & 0o077,
-        0,
+        mode(&fresh)?.map(|mode| mode & 0o077),
+        Some(0),
         "the data folder is accessible to others"
     );
-    assert_eq!(mode(&fresh.join("tls"))? & 0o077, 0);
+    assert_eq!(mode(&fresh.join("tls"))?.map(|mode| mode & 0o077), Some(0));
     drop(otd);
     Ok(())
 }
@@ -523,6 +529,7 @@ async fn a_data_folder_the_daemon_creates_is_private() -> anyhow::Result<()> {
 /// Start `otd` under `umask 022` with `HOME` at `home`, without TCP, and wait for its ready line.
 /// `db` of `None` leaves the database at its default place under `home`. Returns the child, with
 /// stderr piped for the caller to read once it is killed.
+#[cfg(unix)]
 async fn spawn_with_umask_022(
     home: &std::path::Path,
     db: Option<&std::path::Path>,
@@ -561,6 +568,7 @@ async fn spawn_with_umask_022(
     Ok(child)
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn the_default_data_folder_is_private_under_a_loose_umask() -> anyhow::Result<()> {
     // Under umask 022 a plain `create_dir` would give 0755; the default folder must come out 0700.
@@ -568,25 +576,30 @@ async fn the_default_data_folder_is_private_under_a_loose_umask() -> anyhow::Res
     let data = ot_client::domain::data_dir(home.path());
     assert!(!data.exists());
     let mut child = spawn_with_umask_022(home.path(), None).await?;
-    assert_eq!(mode(&data)?, 0o700, "the default data folder must be 0700");
+    assert_eq!(
+        mode(&data)?,
+        Some(0o700),
+        "the default data folder must be 0700"
+    );
     child.kill().await?;
     Ok(())
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_shared_custom_data_folder_is_left_alone_with_the_command_to_fix_it() -> anyhow::Result<()>
 {
     let home = tempfile::tempdir()?;
     let custom = home.path().join("custom");
     std::fs::create_dir(&custom)?;
-    std::fs::set_permissions(&custom, std::fs::Permissions::from_mode(0o755))?;
+    ot_platform::files::set_mode(&custom, 0o755)?;
     let mut child = spawn_with_umask_022(home.path(), Some(&custom.join("otd.db"))).await?;
     child.kill().await?;
     let out = child.wait_with_output().await?;
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(
         mode(&custom)?,
-        0o755,
+        Some(0o755),
         "a folder chosen with --db is not ours to change"
     );
     assert!(

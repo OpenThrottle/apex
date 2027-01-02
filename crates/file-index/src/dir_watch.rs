@@ -56,7 +56,7 @@ impl DirWatcher {
         contents: bool,
         on_change: impl Fn() + Send + 'static,
     ) -> Result<Self, WatchError> {
-        let dir = dir.canonicalize()?;
+        let dir = ot_platform::files::canonicalize(dir)?;
         let (tx, rx) = mpsc::channel();
         let mut watcher = notify::recommended_watcher(move |result| {
             // The receiver only goes away when the worker thread has, after the watcher is dropped.
@@ -82,7 +82,7 @@ impl DirWatcher {
     pub fn set_extra(&self, dirs: impl IntoIterator<Item = PathBuf>) -> usize {
         let wanted: HashSet<PathBuf> = dirs
             .into_iter()
-            .filter_map(|dir| dir.canonicalize().ok())
+            .filter_map(|dir| ot_platform::files::canonicalize(dir).ok())
             .filter(|dir| *dir != self.root)
             .collect();
         let mut watcher = self.watcher.lock().unwrap_or_else(PoisonError::into_inner);

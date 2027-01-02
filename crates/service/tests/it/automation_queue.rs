@@ -157,7 +157,7 @@ async fn a_limit_of_two_never_has_more_than_two_going() -> anyhow::Result<()> {
     git(&primary, &["fetch", "-q", "origin"])?;
 
     let line = format!(
-        "until [ -e '{}' ]; do sleep 0.02; done; pwd",
+        r#"until [ -e '{}' ]; do sleep 0.02; done; {{ cygpath -m "$PWD" 2>/dev/null || pwd; }}"#,
         base.join("go").display()
     );
     let mut draft = draft(&rig, "Wide", &line, json!({"kind": "parallel", "limit": 2}));

@@ -491,7 +491,7 @@ impl AgentDriver for ScriptedDriver {
                 Err(_) => "none".to_owned(),
             };
             return Ok(CommandSpec {
-                program: "/bin/sh".into(),
+                program: ot_platform::shell::sh_here().into(),
                 args: vec![
                     "-c".into(),
                     format!("printf 'session {SESSION}\nlimited %s\n' \"{resets}\"").into(),
@@ -503,7 +503,7 @@ impl AgentDriver for ScriptedDriver {
         if request.prompt.trim() == STEER_PROMPT {
             // Reads the prelude, then the steered message's id, then answers.
             return Ok(CommandSpec {
-                program: "/bin/sh".into(),
+                program: ot_platform::shell::sh_here().into(),
                 args: vec![
                     "-c".into(),
                     format!(
@@ -521,7 +521,7 @@ impl AgentDriver for ScriptedDriver {
                 .ok_or("a scripted browsing turn needs the thread's browser on")?;
             let urls: Vec<&str> = urls.split_whitespace().collect();
             return Ok(CommandSpec {
-                program: "/bin/sh".into(),
+                program: ot_platform::shell::sh_here().into(),
                 args: vec!["-c".into(), open_each(&server, "open", "url", &urls).into()],
                 cwd: request.cwd.clone(),
                 env: Vec::new(),
@@ -532,7 +532,7 @@ impl AgentDriver for ScriptedDriver {
                 .ok_or("a scripted devices turn needs the thread's devices on")?;
             let ids: Vec<&str> = ids.split_whitespace().collect();
             return Ok(CommandSpec {
-                program: "/bin/sh".into(),
+                program: ot_platform::shell::sh_here().into(),
                 args: vec![
                     "-c".into(),
                     open_each(&server, "device_open", "device", &ids).into(),
@@ -557,7 +557,7 @@ impl AgentDriver for ScriptedDriver {
         // text generation to this driver has a suggestion with no model.
         if request.no_tools && request.prompt.contains(SUGGEST_MARKER) {
             return Ok(CommandSpec {
-                program: "/bin/sh".into(),
+                program: ot_platform::shell::sh_here().into(),
                 args: vec![
                     "-c".into(),
                     format!("printf 'session {SESSION}\\nsuggestion\\ngoal-done\\n'").into(),
@@ -576,7 +576,7 @@ impl AgentDriver for ScriptedDriver {
                 .is_some_and(names_a_branch)
         {
             return Ok(CommandSpec {
-                program: "/bin/sh".into(),
+                program: ot_platform::shell::sh_here().into(),
                 args: vec![
                     "-c".into(),
                     format!("printf 'session {SESSION}\\nbranchname\\ngoal-done\\n'").into(),
@@ -590,7 +590,7 @@ impl AgentDriver for ScriptedDriver {
         // request with no model.
         if request.no_tools && request.prompt.contains(GUIDE_MARKER) {
             return Ok(CommandSpec {
-                program: "/bin/sh".into(),
+                program: ot_platform::shell::sh_here().into(),
                 args: vec![
                     "-c".into(),
                     format!("printf 'session {SESSION}\\nreviewguide\\ngoal-done\\n'").into(),
@@ -601,7 +601,7 @@ impl AgentDriver for ScriptedDriver {
         }
         if request.prompt.trim() == PUSH_PROMPT {
             return Ok(CommandSpec {
-                program: "/bin/sh".into(),
+                program: ot_platform::shell::sh_here().into(),
                 args: vec![
                     "-c".into(),
                     format!(
@@ -617,7 +617,7 @@ impl AgentDriver for ScriptedDriver {
         if let Some(url) = request.prompt.trim().strip_prefix(LINKS_PREFIX) {
             let reply = format!("say The steps are in [the setup guide]({url}).");
             return Ok(CommandSpec {
-                program: "/bin/sh".into(),
+                program: ot_platform::shell::sh_here().into(),
                 args: vec![
                     "-c".into(),
                     format!(
@@ -632,7 +632,7 @@ impl AgentDriver for ScriptedDriver {
         }
         if let Some((turn, takes)) = goal_turn(&request.prompt) {
             return Ok(CommandSpec {
-                program: "/bin/sh".into(),
+                program: ot_platform::shell::sh_here().into(),
                 args: vec![
                     "-c".into(),
                     format!(
@@ -647,7 +647,7 @@ impl AgentDriver for ScriptedDriver {
         }
         if request.prompt.trim() == QUESTION_PROMPT || request.prompt.starts_with(GOAL_ASKS) {
             return Ok(CommandSpec {
-                program: "/bin/sh".into(),
+                program: ot_platform::shell::sh_here().into(),
                 args: vec![
                     "-c".into(),
                     format!(
@@ -662,7 +662,7 @@ impl AgentDriver for ScriptedDriver {
         }
         if request.prompt.trim() == SUBAGENTS_PROMPT {
             return Ok(CommandSpec {
-                program: "/bin/sh".into(),
+                program: ot_platform::shell::sh_here().into(),
                 args: vec![
                     "-c".into(),
                     format!("printf '%s' {}", quoted(SUBAGENT_LINES)).into(),
@@ -673,7 +673,7 @@ impl AgentDriver for ScriptedDriver {
         }
         if request.prompt.trim() == STEPS_PROMPT {
             return Ok(CommandSpec {
-                program: "/bin/sh".into(),
+                program: ot_platform::shell::sh_here().into(),
                 args: vec![
                     "-c".into(),
                     format!("printf '%s' {}", quoted(STEPS_LINES)).into(),
@@ -684,7 +684,7 @@ impl AgentDriver for ScriptedDriver {
         }
         if request.prompt.trim() == TABLES_PROMPT {
             return Ok(CommandSpec {
-                program: "/bin/sh".into(),
+                program: ot_platform::shell::sh_here().into(),
                 args: vec![
                     "-c".into(),
                     format!("printf '%s' {}", quoted(TABLES_LINES)).into(),
@@ -695,7 +695,7 @@ impl AgentDriver for ScriptedDriver {
         }
         if request.prompt.trim() == MATH_PROMPT {
             return Ok(CommandSpec {
-                program: "/bin/sh".into(),
+                program: ot_platform::shell::sh_here().into(),
                 args: vec![
                     "-c".into(),
                     format!("printf '%s' {}", quoted(MATH_LINES)).into(),
@@ -706,7 +706,7 @@ impl AgentDriver for ScriptedDriver {
         }
         if request.prompt.trim() == SLOW_PROMPT {
             return Ok(CommandSpec {
-                program: "/bin/sh".into(),
+                program: ot_platform::shell::sh_here().into(),
                 args: vec!["-c".into(), SLOW_SCRIPT.into()],
                 cwd: request.cwd.clone(),
                 env: Vec::new(),
@@ -714,7 +714,7 @@ impl AgentDriver for ScriptedDriver {
         }
         if request.prompt.starts_with(SECRETS_PREFIX) {
             return Ok(CommandSpec {
-                program: "/bin/sh".into(),
+                program: ot_platform::shell::sh_here().into(),
                 args: vec![
                     "-c".into(),
                     format!(
@@ -731,7 +731,7 @@ impl AgentDriver for ScriptedDriver {
         if request.prompt.trim() == EDITS_PROMPT {
             let files = EDITS_FILES.join(" ");
             return Ok(CommandSpec {
-                program: "/bin/sh".into(),
+                program: ot_platform::shell::sh_here().into(),
                 args: vec![
                     "-c".into(),
                     format!(
@@ -747,7 +747,7 @@ impl AgentDriver for ScriptedDriver {
         }
         if request.prompt.trim() == ASK_PROMPT {
             return Ok(CommandSpec {
-                program: "/bin/sh".into(),
+                program: ot_platform::shell::sh_here().into(),
                 args: vec![
                     "-c".into(),
                     format!(
@@ -763,7 +763,7 @@ impl AgentDriver for ScriptedDriver {
         if request.prompt.trim() == VISUAL_PROMPT {
             let input = serde_json::json!({ "html": VISUAL_HTML }).to_string();
             return Ok(CommandSpec {
-                program: "/bin/sh".into(),
+                program: ot_platform::shell::sh_here().into(),
                 args: vec![
                     "-c".into(),
                     format!(
@@ -778,7 +778,7 @@ impl AgentDriver for ScriptedDriver {
         }
         if request.prompt.trim() == COMMANDS_PROMPT {
             return Ok(CommandSpec {
-                program: "/bin/sh".into(),
+                program: ot_platform::shell::sh_here().into(),
                 args: vec![
                     "-c".into(),
                     format!("printf 'session {SESSION}\\ncommands\\ndone\\n'").into(),
@@ -791,7 +791,7 @@ impl AgentDriver for ScriptedDriver {
             // Only the first line: the rest of a prompt may carry chips.
             let topic = topic.lines().next().unwrap_or_default();
             return Ok(CommandSpec {
-                program: "/bin/sh".into(),
+                program: ot_platform::shell::sh_here().into(),
                 args: vec![
                     "-c".into(),
                     format!(
@@ -810,7 +810,7 @@ impl AgentDriver for ScriptedDriver {
             format!("echo 'scripted work' > {SCRIPTED_FILE}")
         };
         Ok(CommandSpec {
-            program: "/bin/sh".into(),
+            program: ot_platform::shell::sh_here().into(),
             args: vec![
                 "-c".into(),
                 format!("{change}; printf 'session {SESSION}\\ndone\\n'").into(),

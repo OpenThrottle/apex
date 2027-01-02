@@ -6,14 +6,20 @@
 //! left. A CLI that is only SIGKILLed can leave its own state half written (a killed `codex exec
 //! resume` kept the old read-only sandbox for the next turn), and a tool it started would outlive
 //! it as an orphan.
+//!
+//! On Windows the group is a job object ([`Tree`]). There is no SIGTERM: a stop ends the whole tree at
+//! once. The tree also ends when the CLI does, and when `otd` dies.
 
 use std::process::Stdio;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use ot_platform::process::{Tree, group};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{mpsc, oneshot};
+
+use ot_platform::program;
 
 use crate::{AgentDriver, AgentEvent, CommandSpec, RunRequest, Steer, child_env};
 
@@ -55,6 +61,10 @@ pub enum RunError {
         bytes.div_ceil(1024)
     )]
     TooLarge { program: String, bytes: usize },
+    #[error(
+        "could not start {program}: Windows runs it through cmd.exe, which cannot be given a message of more than one line. Install it as an .exe or with npm"
+    )]
+    BatchFile { program: String },
     #[error("workspace {} no longer exists. Edit the workspace and run again", .path.display())]
     MissingWorkspace { path: std::path::PathBuf },
     #[error("reading the agent's output: {0}")]
@@ -207,8 +217,15 @@ async fn run_inner(
         (input, _) => input,
     };
     let close_stdin = driver.traits().close_stdin && input.is_none();
-    let mut command = Command::new(&spec.program);
+    // The environment is an allowlist, never the daemon's own: it holds OT credentials.
+    let env = child_env::current(driver.host_env(), &spec.env);
+    if !env.dropped.is_empty() {
+        tracing::debug!(dropped = ?env.dropped, "agent environment allowlisted");
+    }
+    let launch = program::launch(&spec.program, env.get("PATH"));
+    let mut command = Command::new(&launch.program);
     command
+        .args(&launch.args)
         .args(&spec.args)
         .stdin(if close_stdin {
             Stdio::null()
@@ -217,29 +234,30 @@ async fn run_inner(
         })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    // A group of its own, so a stop reaches the tools it started too.
-    #[cfg(unix)]
-    command.process_group(0);
+    // A tree of its own, so a stop reaches the tools it started too.
+    Tree::prepare(command.as_std_mut());
     if let Some(cwd) = &spec.cwd {
         command.current_dir(cwd);
     }
-    // The environment is an allowlist, never the daemon's own: it holds OT credentials.
-    let env = child_env::current(driver.host_env(), &spec.env);
-    if !env.dropped.is_empty() {
-        tracing::debug!(dropped = ?env.dropped, "agent environment allowlisted");
-    }
     command.env_clear().envs(env.vars);
-    let mut child = command.spawn().map_err(|source| {
+    let failed = |source: std::io::Error| {
         let program = spec.program.to_string_lossy().into_owned();
-        if source.kind() == std::io::ErrorKind::ArgumentListTooLong {
+        if too_long(&source) {
             RunError::TooLarge {
                 program,
                 bytes: spec.args.iter().map(|arg| arg.len()).sum(),
             }
+        } else if cfg!(windows)
+            && source.kind() == std::io::ErrorKind::InvalidInput
+            && program::is_batch(launch.program.as_ref())
+        {
+            RunError::BatchFile { program }
         } else {
             RunError::Spawn { program, source }
         }
-    })?;
+    };
+    let mut child = command.spawn().map_err(failed)?;
+    let tree = Tree::adopt(child.id()).map_err(failed)?;
     if let Some(pid) = child.id() {
         crate::priority::yield_to_daemon(pid, cfg!(unix));
     }
@@ -272,7 +290,7 @@ async fn run_inner(
         held_stdin = child.stdin.take();
     }
     let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
-    let mut child = Running(Some(child));
+    let mut child = Running(Some((child, tree)));
     let (Some(stdout), Some(mut stderr)) = (stdout, stderr) else {
         return Err(RunError::Io(std::io::Error::other(
             "no stdout or stderr pipe",
@@ -470,11 +488,11 @@ impl Drop for LiveGuard {
 }
 
 /// A started CLI, stopped gracefully ([`stop`]) if it is dropped before it was waited for.
-struct Running(Option<Child>);
+struct Running(Option<(Child, Tree)>);
 
 impl Running {
     async fn wait(&mut self) -> std::io::Result<std::process::ExitStatus> {
-        let Some(child) = self.0.as_mut() else {
+        let Some((child, _)) = self.0.as_mut() else {
             return Err(std::io::Error::other("the agent was already waited for"));
         };
         let status = child.wait().await?;
@@ -485,8 +503,8 @@ impl Running {
 
 impl Drop for Running {
     fn drop(&mut self) {
-        if let Some(child) = self.0.take() {
-            stop(child);
+        if let Some((child, tree)) = self.0.take() {
+            stop(child, tree);
         }
     }
 }
@@ -494,18 +512,18 @@ impl Drop for Running {
 /// SIGTERM to the child's process group now, and SIGKILL to what is left of the group after
 /// [`STOP_GRACE`] (at once if the child exits sooner: the group may outlive its leader). Without a
 /// runtime to wait on, or when it shuts down during the wait, SIGKILL at once.
-fn stop(mut child: Child) {
-    let Some(pid) = child.id() else {
+fn stop(mut child: Child, tree: Tree) {
+    if child.id().is_none() {
         // Already reaped.
         return;
-    };
-    signal_group(pid, Signal::Term);
+    }
+    tree.terminate();
     let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-        signal_group(pid, Signal::Kill);
+        tree.kill();
         let _ = child.start_kill();
         return;
     };
-    let stopping = Stopping::new(pid);
+    let stopping = Stopping::new(tree);
     runtime.spawn(async move {
         let exited = tokio::time::timeout(STOP_GRACE, child.wait()).await;
         drop(stopping);
@@ -521,18 +539,18 @@ static STOPPING: AtomicUsize = AtomicUsize::new(0);
 
 /// A process group between its SIGTERM and its SIGKILL. Dropping it sends the SIGKILL, so a
 /// runtime that shuts down and drops the wait in [`stop`] leaves nothing of the group behind.
-struct Stopping(u32);
+struct Stopping(Tree);
 
 impl Stopping {
-    fn new(pid: u32) -> Self {
+    fn new(tree: Tree) -> Self {
         STOPPING.fetch_add(1, Ordering::SeqCst);
-        Self(pid)
+        Self(tree)
     }
 }
 
 impl Drop for Stopping {
     fn drop(&mut self) {
-        signal_group(self.0, Signal::Kill);
+        self.0.kill();
         STOPPING.fetch_sub(1, Ordering::SeqCst);
     }
 }
@@ -549,44 +567,37 @@ pub async fn wait_all_stopped(limit: Duration) {
     .await;
 }
 
-/// Whether anything of the process group `pid` leads (or led) is still running.
-#[cfg(unix)]
+/// Whether anything of the process group `pid` leads (or led) is still running. Never on Windows,
+/// which has no groups: there everything `otd` started ended with it.
 #[must_use]
 pub fn group_alive(pid: u32) -> bool {
-    i32::try_from(pid)
-        .is_ok_and(|pid| nix::sys::signal::killpg(nix::unistd::Pid::from_raw(pid), None).is_ok())
+    group::is_alive(pid)
 }
 
-#[cfg(not(unix))]
-#[must_use]
-pub fn group_alive(_pid: u32) -> bool {
-    false
-}
-
-/// Stop the whole process group `child` leads (its pid is `pid`), and reap it: SIGTERM, then
-/// SIGKILL to whatever is left after [`STOP_GRACE`]. Unlike the stop of a dropped agent run, the
-/// grace is the whole group's, so a script under a shell that exits at once still gets to clean up.
-/// Also ends what a `child` that has exited left behind.
-pub async fn stop_group(pid: u32, child: &mut Child) {
-    signal_group(pid, Signal::Term);
+/// Stop the whole `tree` that `child` leads, and reap it: SIGTERM, then SIGKILL to whatever is left
+/// after [`STOP_GRACE`]. Unlike the stop of a dropped agent run, the grace is the whole tree's, so a
+/// script under a shell that exits at once still gets to clean up. Also ends what a `child` that
+/// has exited left behind. On Windows it is all ended at once.
+pub async fn stop_tree(tree: &Tree, child: &mut Child) {
+    tree.terminate();
     let stopped = tokio::time::timeout(STOP_GRACE, async {
         let _ = child.wait().await;
-        while group_alive(pid) {
+        while tree.is_alive() {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
     .await;
     if stopped.is_err() {
-        signal_group(pid, Signal::Kill);
+        tree.kill();
         let _ = child.wait().await;
     }
 }
 
-/// [`stop_group`] for a group another process started, so that nobody here can reap its leader.
-/// `false` when something of it is still there after SIGKILL.
+/// [`stop_tree`] for a process group another `otd` started, so that nobody here can reap its
+/// leader. `false` when something of it is still there after SIGKILL.
 pub async fn stop_orphan_group(pid: u32) -> bool {
-    for signal in [Signal::Term, Signal::Kill] {
-        signal_group(pid, signal);
+    for signal in [group::terminate, group::kill] {
+        signal(pid);
         let gone = tokio::time::timeout(STOP_GRACE, async {
             while group_alive(pid) {
                 tokio::time::sleep(Duration::from_millis(20)).await;
@@ -599,38 +610,14 @@ pub async fn stop_orphan_group(pid: u32) -> bool {
     false
 }
 
-/// SIGKILL a process group at once, for a caller that cannot wait ([`stop_group`] otherwise).
-pub fn kill_group(pid: u32) {
-    signal_group(pid, Signal::Kill);
+/// Whether `error`, of starting a process, says that its arguments are too long. On Windows that is
+/// `ERROR_FILENAME_EXCED_RANGE`, which std takes for a bad file name.
+fn too_long(error: &std::io::Error) -> bool {
+    error.kind() == std::io::ErrorKind::ArgumentListTooLong
+        || (cfg!(windows) && error.raw_os_error() == Some(206))
 }
 
-#[derive(Clone, Copy, Debug)]
-enum Signal {
-    Term,
-    Kill,
-}
-
-#[cfg(unix)]
-fn signal_group(pid: u32, signal: Signal) {
-    use nix::sys::signal::{Signal as Nix, killpg};
-    use nix::unistd::Pid;
-    let Ok(pid) = i32::try_from(pid) else { return };
-    let signal = match signal {
-        Signal::Term => Nix::SIGTERM,
-        Signal::Kill => Nix::SIGKILL,
-    };
-    // A group that is already gone is the common case after a clean exit, not an error.
-    if let Err(error) = killpg(Pid::from_raw(pid), signal)
-        && error != nix::errno::Errno::ESRCH
-    {
-        tracing::warn!(%error, pid, ?signal, "could not signal a process group");
-    }
-}
-
-#[cfg(not(unix))]
-fn signal_group(_pid: u32, _signal: Signal) {}
-
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use std::path::Path;
     use std::time::Instant;
@@ -639,24 +626,29 @@ mod tests {
 
     /// A shell that starts a grandchild, writes its pid and waits. `ignore_term` makes both ignore
     /// SIGTERM (an ignored signal stays ignored across exec), as a CLI that will not stop would.
+    /// In Git Bash `$!` is a number of its own; Windows' is in `/proc`, once the program has started.
     fn sleeper(dir: &Path, ignore_term: bool) -> CommandSpec {
         let trap = if ignore_term { "trap '' TERM; " } else { "" };
         CommandSpec {
             program: "sh".into(),
             args: vec![
                 "-c".into(),
-                format!("{trap}sleep 60 & echo $! > grandchild; wait").into(),
+                format!(
+                    "{trap}sleep 60 & p=$!; [ -r /proc/$p/winpid ] && sleep 1; \
+                     {{ cat /proc/$p/winpid 2>/dev/null || echo $p; }} > grandchild; wait"
+                )
+                .into(),
             ],
             cwd: Some(dir.to_path_buf()),
             env: Vec::new(),
         }
     }
 
-    fn alive(pid: i32) -> bool {
-        nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None).is_ok()
+    fn alive(pid: u32) -> bool {
+        ot_platform::process::is_running(pid)
     }
 
-    async fn grandchild(dir: &Path) -> anyhow::Result<i32> {
+    async fn grandchild(dir: &Path) -> anyhow::Result<u32> {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             if let Ok(text) = std::fs::read_to_string(dir.join("grandchild"))
@@ -669,7 +661,7 @@ mod tests {
         }
     }
 
-    async fn gone_within(pid: i32, within: Duration) -> bool {
+    async fn gone_within(pid: u32, within: Duration) -> bool {
         let deadline = Instant::now() + within;
         while Instant::now() < deadline {
             if !alive(pid) {
@@ -682,7 +674,7 @@ mod tests {
 
     /// Start the sleeper and drop the run once its grandchild is up, as a cancel does; the
     /// grandchild's pid.
-    async fn start_then_cancel(ignore_term: bool) -> anyhow::Result<i32> {
+    async fn start_then_cancel(ignore_term: bool) -> anyhow::Result<u32> {
         let dir = tempfile::tempdir()?;
         let driver = crate::claude::ClaudeDriver::default();
         let (tx, _rx) = mpsc::unbounded_channel();
@@ -697,8 +689,14 @@ mod tests {
     #[tokio::test]
     async fn a_cancelled_run_stops_the_whole_group_with_sigterm() -> anyhow::Result<()> {
         let pid = start_then_cancel(false).await?;
+        // On Windows a program with another console gets no Ctrl-Break, only the kill.
+        let within = if cfg!(windows) {
+            STOP_GRACE + Duration::from_secs(3)
+        } else {
+            STOP_GRACE - Duration::from_secs(1)
+        };
         assert!(
-            gone_within(pid, STOP_GRACE - Duration::from_secs(1)).await,
+            gone_within(pid, within).await,
             "SIGTERM reached the grandchild before the grace ran out"
         );
         Ok(())
@@ -731,8 +729,9 @@ mod tests {
             gone_within(pid, STOP_GRACE + Duration::from_secs(3)).await,
             "SIGKILL reached the group"
         );
+        // Nothing ignores the Ctrl-Break that Windows has instead.
         assert!(
-            started.elapsed() >= STOP_GRACE,
+            cfg!(windows) || started.elapsed() >= STOP_GRACE,
             "it was given the grace first"
         );
         Ok(())
@@ -745,7 +744,7 @@ mod tests {
             .enable_all()
             .build()?;
         let pid = runtime.block_on(start_then_cancel(true))?;
-        assert!(alive(pid), "it ignores SIGTERM");
+        assert!(cfg!(windows) || alive(pid), "it ignores SIGTERM");
         runtime.shutdown_timeout(Duration::from_secs(1));
         let runtime = tokio::runtime::Runtime::new()?;
         assert!(
@@ -758,7 +757,7 @@ mod tests {
     #[tokio::test]
     async fn waiting_for_every_stop_sees_a_stubborn_cli_killed() -> anyhow::Result<()> {
         let pid = start_then_cancel(true).await?;
-        assert!(alive(pid), "it ignores SIGTERM");
+        assert!(cfg!(windows) || alive(pid), "it ignores SIGTERM");
         wait_all_stopped(STOP_GRACE + Duration::from_secs(3)).await;
         assert!(
             gone_within(pid, Duration::from_secs(1)).await,

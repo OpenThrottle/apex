@@ -168,10 +168,12 @@ pub fn remote_project_path(url: &str) -> Option<String> {
 /// owner and name to find.
 #[must_use]
 pub fn clone_owner_and_name(url: &str) -> Option<(String, String)> {
-    let url = url.trim();
+    let url = crate::slashed(url.trim());
+    let url = url.as_ref();
+    let local = crate::is_absolute_path(url);
     let path = if let Some(path) = url.strip_prefix("file://") {
         path.to_owned()
-    } else if url.starts_with('/') {
+    } else if local {
         url.to_owned()
     } else {
         let normalized = normalize_remote_url(url)?;
@@ -189,7 +191,7 @@ pub fn clone_owner_and_name(url: &str) -> Option<(String, String)> {
         return None;
     }
     // A local path can be deep: its owner is the folder just above.
-    if url.starts_with('/') || url.starts_with("file://") {
+    if local || url.starts_with("file://") {
         let owner = segments.pop()?;
         return Some((owner.to_owned(), name.to_owned()));
     }

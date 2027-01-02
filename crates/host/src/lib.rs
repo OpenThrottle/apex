@@ -144,6 +144,30 @@ pub fn map_disks(
         .collect()
 }
 
+fn read_disks() -> Vec<DiskReading> {
+    Disks::new_with_refreshed_list()
+        .map(|disks| {
+            disks
+                .iter()
+                .map(|disk| DiskReading {
+                    mount_point: disk.mount_point().to_path_buf(),
+                    total_bytes: disk.total_space(),
+                    free_bytes: disk.available_space(),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The free bytes of the disk that holds `path`. Blocking.
+pub fn free_bytes(path: &Path) -> Option<u64> {
+    read_disks()
+        .into_iter()
+        .filter(|disk| path.starts_with(&disk.mount_point))
+        .max_by_key(|disk| disk.mount_point.as_os_str().len())
+        .map(|disk| disk.free_bytes)
+}
+
 /// Takes readings; hold one and call [`Sampler::sample`] again for CPU use over the interval.
 pub struct Sampler {
     /// `None` when `sysinfo` cannot start on this platform: every reading is then empty.
@@ -209,18 +233,7 @@ impl Sampler {
             load5,
             load15,
         };
-        let readings: Vec<DiskReading> = Disks::new_with_refreshed_list()
-            .map(|disks| {
-                disks
-                    .iter()
-                    .map(|disk| DiskReading {
-                        mount_point: disk.mount_point().to_path_buf(),
-                        total_bytes: disk.total_space(),
-                        free_bytes: disk.available_space(),
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let readings = read_disks();
         let mut stats = HostStats {
             sampled_at: UnixMillis(now_ms()),
             memory: HostMemory {

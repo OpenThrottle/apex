@@ -56,6 +56,19 @@ pub const SECRET_PATHS: &[SecretPath] = &[
     file(Rule::OpenThrottle, ".openthrottle/signing/password"),
 ];
 
+/// Where Windows programs keep what others keep in [`SECRET_PATHS`]. Matched on Windows only.
+const WINDOWS_SECRET_PATHS: &[SecretPath] = &[
+    folder(Rule::Credentials, "AppData/Roaming/gcloud"),
+    folder(Rule::Credentials, "AppData/Roaming/gnupg"),
+    file(Rule::Credentials, "AppData/Roaming/GitHub CLI/hosts.yml"),
+    file(Rule::Credentials, "_netrc"),
+    folder(Rule::Keychain, "AppData/Roaming/Microsoft/Protect"),
+    folder(Rule::Keychain, "AppData/Roaming/Microsoft/Credentials"),
+    folder(Rule::Keychain, "AppData/Local/Microsoft/Credentials"),
+    folder(Rule::Keychain, "AppData/Roaming/Microsoft/Vault"),
+    folder(Rule::Keychain, "AppData/Local/Microsoft/Vault"),
+];
+
 /// The endings of a `.env.<x>` file that holds no secrets.
 const ENV_EXAMPLES: &[&str] = &[
     "example", "sample", "template", "dist", "default", "defaults",
@@ -118,10 +131,15 @@ impl Roots {
 
     /// `path` for a message: `~/…` under the home folder.
     fn show(&self, path: &Path) -> String {
-        match path.strip_prefix(&self.home) {
+        let shown = match path.strip_prefix(&self.home) {
             Ok(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
             Ok(rest) => format!("~/{}", rest.display()),
             Err(_) => path.display().to_string(),
+        };
+        if cfg!(windows) {
+            shown.replace('\\', "/")
+        } else {
+            shown
         }
     }
 
@@ -182,15 +200,27 @@ fn secret(path: &Path, roots: &Roots) -> Option<Refusal> {
         }
         return None;
     }
+    let of_system: &[SecretPath] = if cfg!(windows) {
+        WINDOWS_SECRET_PATHS
+    } else {
+        &[]
+    };
+    // A resolved path is in lower case where the system does not tell the cases apart.
+    let is = |place: &str, matches: &dyn Fn(&Path) -> bool| {
+        if cfg!(windows) {
+            matches(Path::new(&place.to_lowercase()))
+        } else {
+            matches(Path::new(place))
+        }
+    };
     SECRET_PATHS
         .iter()
+        .chain(of_system)
         .filter(|secret| secret.rule != Rule::Ssh)
         .find(|secret| {
-            if secret.folder {
-                rel.starts_with(secret.path)
-            } else {
-                rel == Path::new(secret.path)
-            }
+            is(secret.path, &|place| {
+                rel == place || (secret.folder && rel.starts_with(place))
+            })
         })
         .and_then(|secret| {
             let what = match secret.rule {
@@ -218,7 +248,10 @@ fn path_words(command: &Command) -> impl Iterator<Item = &str> {
             } else {
                 text
             };
-            let pathlike = text.contains('/') || text.starts_with('~') || text.starts_with('$');
+            let pathlike = text.contains('/')
+                || (cfg!(windows) && text.contains('\\'))
+                || text.starts_with('~')
+                || text.starts_with('$');
             (!text.is_empty() && !text.contains("://") && (pathlike || !word.quoted))
                 .then_some(text)
         })
@@ -307,14 +340,15 @@ fn rm_root(name: &str, args: &[Word], roots: &Roots) -> Option<Refusal> {
             } else {
                 target
             };
-            let root = Path::new("/");
+            // `/` itself or, on Windows, a drive.
+            let is_root = |path: &Path| path.parent().is_none();
             let contains_protected = roots
                 .protected
                 .iter()
                 .any(|protected| protected.starts_with(&target))
                 || (roots.worktree.starts_with(&target) && roots.worktree != target);
-            let top_level = target == root
-                || target.parent() == Some(root)
+            let top_level = is_root(&target)
+                || target.parent().is_some_and(is_root)
                 || target == roots.home
                 || target.parent() == Some(roots.home.as_path());
             (contains_protected || (top_level && !roots.in_temp(&target)))

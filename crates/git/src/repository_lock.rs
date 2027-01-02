@@ -32,9 +32,7 @@ pub struct RepositoryGuard {
 
 /// The lock of the repository whose primary checkout is `primary`.
 fn lock_for(primary: &Path) -> Arc<AsyncMutex<()>> {
-    let key = primary
-        .canonicalize()
-        .unwrap_or_else(|_| primary.to_path_buf());
+    let key = ot_platform::files::canonicalize(primary).unwrap_or_else(|_| primary.to_path_buf());
     // A poisoned registry only means a panic mid-insert; the map itself is still sound.
     let mut locks = registry()
         .lock()

@@ -51,6 +51,7 @@
 //! Safe to re-run after a crash or a lost lease: completed tasks are skipped, a task whose commit
 //! landed is completed without redoing it, and an interrupted task restarts from a clean tree.
 
+use ot_platform::process::Tree;
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -2180,7 +2181,7 @@ impl Inner {
             // The name [`Self::workspace`] would take.
             branch = free_branch(&self.git, &primary, &forge.remote, &branch, cancel).await?;
         }
-        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let home = ot_platform::home_dir();
         let root = match settings.location.as_deref().map(str::trim) {
             Some(location) if !location.is_empty() => {
                 worktree::expand_home(location, home.as_deref())
@@ -2392,7 +2393,7 @@ impl Inner {
                 branch: on.to_owned(),
                 pr: base_pr,
             });
-        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let home = ot_platform::home_dir();
         let root = match settings.location.as_deref().map(str::trim) {
             Some(location) if !location.is_empty() => {
                 worktree::expand_home(location, home.as_deref())
@@ -7131,7 +7132,8 @@ fn substitute(command: &str, start: Option<&str>) -> String {
     }
 }
 
-/// Run one command through `sh -c` in `dir` with exactly `env`. What it printed when it exits
+/// Run one command through `sh -c` (on Windows Git's `sh`: [`ot_platform::shell`]) in `dir` with
+/// exactly `env`, in a process tree of its own that is killed whole on a timeout or a cancel. What it printed when it exits
 /// zero; otherwise its exit code (`None` on a signal or a spawn failure, 124 on a timeout) and
 /// the text to show.
 pub(crate) async fn run_command(
@@ -7140,12 +7142,18 @@ pub(crate) async fn run_command(
     dir: &Path,
     env: Vec<(OsString, OsString)>,
 ) -> Result<String, (Option<i32>, String)> {
-    let mut child = Command::new("/bin/sh");
+    let path = env
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("PATH"));
+    let shell = ot_platform::shell::sh(path.map(|(_, path)| path.as_os_str()))
+        .map_err(|err| (None, err.to_string()))?;
+    let mut child = Command::new(shell);
+    child.arg("-c");
+    ot_platform::shell::script_arg(child.as_std_mut(), command);
+    Tree::prepare(child.as_std_mut());
     child
         .env_clear()
         .envs(env)
-        .arg("-c")
-        .arg(command)
         .current_dir(dir)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -7153,10 +7161,13 @@ pub(crate) async fn run_command(
         .kill_on_drop(true);
     let output = async {
         let child = child.spawn()?;
+        let mut tree = Tree::adopt(child.id())?.kill_on_drop();
         if let Some(pid) = child.id() {
             ot_agents::priority::yield_to_daemon(pid, false);
         }
-        child.wait_with_output().await
+        let output = child.wait_with_output().await;
+        tree.ended();
+        output
     };
     match tokio::time::timeout(timeout, output).await {
         Err(_) => Err((Some(TIMEOUT_EXIT), format!("timed out after {timeout:?}"))),

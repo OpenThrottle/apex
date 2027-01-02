@@ -1,7 +1,6 @@
 //! `chat.rewindPreview` and `chat.rewind` (OT plan a2a61f62, decisions 16 to 19) over temporary
 //! repositories: two worktrees on one thread branch (one with a submodule), and primary checkouts.
 
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -106,7 +105,7 @@ struct World {
 impl World {
     async fn new() -> anyhow::Result<Self> {
         let dir = tempfile::tempdir()?;
-        let base = dir.path().canonicalize()?;
+        let base = ot_platform::files::canonicalize(dir.path())?;
         let config = Config {
             model_dir: base.join("no-model"),
             ..Config::default()
@@ -480,12 +479,24 @@ async fn a_failure_in_the_second_repository_puts_the_first_back() -> anyhow::Res
     // The agent undoes billing's edit, so only the rewind has to write that file again.
     git(&billing.worktree, &["checkout", "--", "sub/f.txt"])?;
     w.finish(&turn1).await?;
-    // Billing's `sub` folder becomes read-only: the file cannot be written back.
+    // Billing's `sub` folder becomes read-only, or on Windows its file is held open: the file cannot
+    // be written back.
     let locked = billing.worktree.join("sub");
-    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555))?;
+    #[cfg(windows)]
+    let held = {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        std::fs::OpenOptions::new()
+            .read(true)
+            // FILE_SHARE_READ
+            .share_mode(1)
+            .open(locked.join("f.txt"))?
+    };
+    ot_platform::files::set_mode(&locked, 0o555)?;
 
     let result = w.rewind(&chat, &turn1, false, false).await;
-    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755))?;
+    ot_platform::files::set_mode(&locked, 0o755)?;
+    #[cfg(windows)]
+    drop(held);
     let result = result?;
 
     assert!(!result.applied, "{result:?}");

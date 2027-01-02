@@ -379,7 +379,7 @@ impl Importer {
 
 /// `path` with its symlinks resolved, as far as it exists.
 fn canonical(path: &Path) -> PathBuf {
-    if let Ok(path) = path.canonicalize() {
+    if let Ok(path) = ot_platform::files::canonicalize(path) {
         return path;
     }
     match (path.parent(), path.file_name()) {

@@ -368,6 +368,31 @@ async fn a_merged_pull_request_whose_head_is_the_tip_counts_even_squashed() -> a
     Ok(())
 }
 
+/// Git refuses to remove a folder with an untracked file in it, and a run leaves its hooks behind
+/// in one. Settings that are somebody else's still keep the worktree.
+#[tokio::test]
+async fn the_runs_own_hook_settings_do_not_keep_a_merged_worktree() -> anyhow::Result<()> {
+    let fx = fixture().await?;
+    git(&fx.primary, &["config", "core.excludesFile", "none"])?;
+    fx.settings(on(false, true, None)).await?;
+    for (name, body, action) in [
+        ("ours", "'/ot' hook session-start", CleanupAction::Removed),
+        ("theirs", "my own settings", CleanupAction::Refused),
+    ] {
+        let wt = fx.worktree(name, true).await?;
+        let path = Path::new(&wt.path);
+        let tip = commit(path, "feat: work")?;
+        std::fs::create_dir_all(path.join(".claude"))?;
+        std::fs::write(path.join(".claude/settings.local.json"), body)?;
+        fx.forge
+            .set_pull_request(&format!("ot/{name}"), PullRequestState::Merged, &tip);
+        let entries = fx.apply_at(HOUR).await?;
+        assert_eq!(only(&entries)?.action, action, "{name}: {entries:?}");
+        assert_eq!(path.exists(), action == CleanupAction::Refused, "{name}");
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn commits_after_the_merged_head_keep_the_worktree() -> anyhow::Result<()> {
     let fx = fixture().await?;
@@ -977,15 +1002,14 @@ async fn teardown(fx: &Fixture, command: &str, approved: bool) -> anyhow::Result
 }
 
 /// Leaves a mark beside the primary checkout, from inside the worktree while it is still there.
-const MARK: &str =
-    r#"test -f .openthrottle/worktree.json && pwd -P > "$OT_REPO_PATH/../torn-down""#;
+const MARK: &str = r#"test -f .openthrottle/worktree.json && { cygpath -m "$PWD" 2>/dev/null || pwd -P; } > "$OT_REPO_PATH/../torn-down""#;
 
 #[tokio::test]
 async fn an_approved_teardown_runs_in_the_worktree_before_it_is_removed() -> anyhow::Result<()> {
     let fx = fixture().await?;
     teardown(&fx, MARK, true).await?;
     let wt = fx.worktree("torn", true).await?;
-    let path = Path::new(&wt.path).canonicalize()?;
+    let path = ot_platform::files::canonicalize(Path::new(&wt.path))?;
 
     let entry = force_remove(&fx, wt.id).await?;
     assert_eq!(entry.action, CleanupAction::Removed, "{}", entry.reason);

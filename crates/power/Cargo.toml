@@ -1,6 +1,6 @@
 [package]
 name = "ot-power"
-description = "Power management: wake the Mac for the next scheduled run, keep it awake mid-run, and keep it awake with its display on while otd runs, when that setting is on. macOS only; a no-op elsewhere."
+description = "Power management: wake the Mac for the next scheduled run, keep it awake mid-run, and keep it awake with its display on while otd runs, when that setting is on. Windows keeps the PC awake too, without the wake; a no-op elsewhere."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,6 +12,9 @@ workspace = true
 
 [dependencies]
 thiserror.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+ot-platform.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation.workspace = true

@@ -50,10 +50,7 @@ impl ImageFormat {
     /// Whether this platform can read the format.
     #[must_use]
     pub const fn readable_here(self) -> bool {
-        match self {
-            Self::Heic => cfg!(any(target_os = "macos", target_os = "ios")),
-            _ => true,
-        }
+        !matches!(self, Self::Heic) || cfg!(any(target_os = "macos", target_os = "ios"))
     }
 }
 

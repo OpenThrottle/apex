@@ -95,7 +95,7 @@ impl NewArtifact {
                 (None, None, Some(path)) if self.task_id.is_none() => Err(format!(
                     "the screenshot {path:?} needs the task it was taken for"
                 )),
-                (None, None, Some(path)) if path.starts_with('/') && path.len() > 1 => {
+                (None, None, Some(path)) if crate::is_absolute_path(path) && path.len() > 1 => {
                     Ok(path.to_owned())
                 }
                 (None, None, Some(path)) => Err(format!("{path:?} is not an absolute path")),

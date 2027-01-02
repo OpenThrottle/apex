@@ -11,6 +11,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+ot-platform.workspace = true
 ot-agents.workspace = true
 ot-git.workspace = true
 ot-guard.workspace = true

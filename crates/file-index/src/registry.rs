@@ -145,10 +145,11 @@ impl IndexRegistry {
         limit: usize,
     ) -> Result<SearchOutcome, RegistryError> {
         self.sweep();
-        let canonical = root.canonicalize().map_err(|source| RegistryError::Root {
-            path: root.to_owned(),
-            source,
-        })?;
+        let canonical =
+            ot_platform::files::canonicalize(root).map_err(|source| RegistryError::Root {
+                path: root.to_owned(),
+                source,
+            })?;
         let slot = self.slot(&canonical);
         let config = &self.inner.config;
         let started = slot.watched.get_or_init(|| {
@@ -222,7 +223,7 @@ impl IndexRegistry {
 
     /// Whether `root` currently holds an index.
     pub fn contains(&self, root: &Path) -> bool {
-        root.canonicalize()
+        ot_platform::files::canonicalize(root)
             .is_ok_and(|canonical| self.lock().contains_key(&canonical))
     }
 

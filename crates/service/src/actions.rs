@@ -100,7 +100,7 @@ impl Terminals {
         self.meta.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn follow(&self) -> broadcast::Receiver<TerminalEvent> {
         self.events.subscribe()
     }
@@ -232,9 +232,7 @@ fn shell_key() -> String {
 
 /// A shell's tab title: the shell's name and the folder's (`zsh · apex`), `~` for the home folder.
 fn shell_title(shell: &Path, cwd: &Path, home: Option<&Path>) -> String {
-    let name = shell
-        .file_name()
-        .map_or_else(|| "shell".into(), |n| n.to_string_lossy());
+    let name = ot_platform::program::name_of(shell).unwrap_or("shell");
     let folder = if home == Some(cwd) {
         "~".into()
     } else {
@@ -245,7 +243,8 @@ fn shell_title(shell: &Path, cwd: &Path, home: Option<&Path>) -> String {
 }
 
 /// The shell a terminal runs and its arguments: `terminal.shell` when set, else the login shell
-/// ([`user_shell`]); `terminal.shellArgs` when set, else `-l -i`.
+/// ([`user_shell`]); `terminal.shellArgs` when set, else
+/// what that shell needs ([`ot_terminal::default_shell_args`]).
 fn configured_shell(
     shell: Option<&serde_json::Value>,
     args: Option<&serde_json::Value>,
@@ -254,12 +253,32 @@ fn configured_shell(
         .and_then(serde_json::Value::as_str)
         .map(PathBuf::from)
         .or_else(user_shell);
-    let args = shell_args(args.unwrap_or(&serde_json::Value::Null));
+    let args = match args.filter(|args| !args.is_null()) {
+        Some(args) => shell_args(args),
+        None => ot_terminal::default_shell_args(shell.as_deref()),
+    };
     (shell, args)
 }
 
-/// The user's login shell: the account record, then `$SHELL`, then the crate's own fallback.
+/// The shell that runs an automation's command line: the user's login shell, and on Windows Git's
+/// ([`ot_platform::shell`]).
+///
+/// # Errors
+///
+/// Returns why there is none, on Windows.
+pub(crate) fn command_shell() -> std::io::Result<PathBuf> {
+    if cfg!(windows) {
+        return ot_platform::shell::sh(ot_agents::search_path::current().as_deref());
+    }
+    Ok(user_shell().unwrap_or_else(|| PathBuf::from("/bin/sh")))
+}
+
+/// The user's login shell: the account record, then `$SHELL`, then the crate's own fallback. On
+/// Windows, which has none, the one a terminal starts.
 pub(crate) fn user_shell() -> Option<PathBuf> {
+    #[cfg(windows)]
+    return Some(ot_terminal::interactive_shell());
+    #[cfg(not(windows))]
     crate::path_env::passwd_shell().or_else(|| {
         std::env::var_os("SHELL")
             .filter(|s| !s.is_empty())
@@ -269,10 +288,7 @@ pub(crate) fn user_shell() -> Option<PathBuf> {
 
 /// The user's home folder: `HOME`, else the account record.
 fn home_folder() -> Option<PathBuf> {
-    crate::path_env::home().or_else(|| {
-        let user = nix::unistd::User::from_uid(nix::unistd::Uid::current()).ok()??;
-        Some(user.dir)
-    })
+    crate::path_env::home().or_else(|| crate::account::current().map(|account| account.home))
 }
 
 pub(crate) fn exit_of(status: ExitStatus) -> TerminalExit {
@@ -1279,7 +1295,12 @@ mod tests {
         let null = serde_json::Value::Null;
         let (path, argv) = configured_shell(None, None);
         assert_eq!(path, user_shell());
-        assert_eq!(argv, ["-l", "-i"]);
+        if cfg!(windows) {
+            // PowerShell is no login shell.
+            assert_eq!(argv, ot_terminal::default_shell_args(path.as_deref()));
+        } else {
+            assert_eq!(argv, ["-l", "-i"]);
+        }
         assert_eq!(
             configured_shell(Some(&null), Some(&null)),
             (user_shell(), argv)

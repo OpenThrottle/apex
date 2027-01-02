@@ -67,6 +67,10 @@ pub(crate) enum PictureError {
     /// The window is gone.
     Closed,
     /// Anything else, in the system's words.
+    #[cfg_attr(
+        not(target_os = "macos"),
+        expect(dead_code, reason = "only the macOS screen gives it")
+    )]
     Failed(String),
 }
 

@@ -189,6 +189,20 @@ pub(crate) async fn managed_ignored(
     Ok(ManagedScope { ignored })
 }
 
+/// Delete the runner's own untracked files, so that git agrees to remove `worktree`.
+pub(crate) async fn remove_own_files(
+    git: &Git,
+    worktree: &Path,
+    cancel: &CancellationToken,
+) -> Result<(), GitError> {
+    let mut args = vec!["ls-files", "--"];
+    args.extend(MANAGED_FILES.iter().map(|(file, _)| *file));
+    let tracked = git.run(worktree, &args, cancel).await?;
+    let tracked: Vec<&str> = tracked.lines().map(str::trim).collect();
+    crate::hooks::remove_own_files(worktree, &tracked);
+    Ok(())
+}
+
 /// One commit on the run's branch.
 #[derive(Clone, Debug)]
 pub(crate) struct Commit {
@@ -1766,14 +1780,13 @@ mod tests {
 
     /// A git that allows `file://` submodules, as a developer's machine may.
     fn test_git(dir: &Path) -> anyhow::Result<Git> {
-        use std::os::unix::fs::PermissionsExt;
         let script = dir.join("git-test");
         std::fs::write(
             &script,
             "#!/bin/sh\nexec git -c protocol.file.allow=always -c user.name=T \
              -c user.email=t@example.com \"$@\"\n",
         )?;
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))?;
+        ot_platform::files::set_mode(&script, 0o755)?;
         Ok(Git::new(script))
     }
 
@@ -1787,7 +1800,7 @@ mod tests {
 
     fn fixture() -> anyhow::Result<Fixture> {
         let dir = tempfile::tempdir()?;
-        let root = dir.path().canonicalize()?;
+        let root = ot_platform::files::canonicalize(dir.path())?;
         let remote = root.join("remote.git");
         let repo = root.join("repo");
         std::fs::create_dir_all(&remote)?;
@@ -2067,7 +2080,7 @@ mod tests {
 
     #[test]
     fn layout_is_org_repo_branch_with_sanitised_segments() -> anyhow::Result<()> {
-        let root = Path::new("/w");
+        let root = Path::new(ot_platform::abs!("/w"));
         assert_eq!(
             layout(
                 root,
@@ -2075,19 +2088,19 @@ mod tests {
                 "app",
                 "ot/Fix It-1a2b"
             )?,
-            Path::new("/w/acme/app/ot-fix-it-1a2b")
+            Path::new(ot_platform::abs!("/w/acme/app/ot-fix-it-1a2b"))
         );
         assert_eq!(
             layout(root, None, "My Repo!", "ot/x")?,
-            Path::new("/w/my-repo/ot-x")
+            Path::new(ot_platform::abs!("/w/my-repo/ot-x"))
         );
         assert_eq!(
             layout(root, Some("https://gitlab.com/g/sub/app"), "app", "b")?,
-            Path::new("/w/g-sub/app/b")
+            Path::new(ot_platform::abs!("/w/g-sub/app/b"))
         );
         assert_eq!(
             layout(root, Some("https://h/a b/c$d"), "x", "b")?,
-            Path::new("/w/a-b/c-d/b")
+            Path::new(ot_platform::abs!("/w/a-b/c-d/b"))
         );
         assert!(layout(root, Some("https://h/org/.."), "x", "b").is_err());
         assert!(layout(root, Some("https://h/../repo"), "x", "b").is_err());

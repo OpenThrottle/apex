@@ -107,7 +107,7 @@ fn Agents(view: WelcomeView) -> Element {
             }
             if settings.agents_loaded && let Some(error) = &settings.agents_error {
                 div { class: "ws-note", role: "alert",
-                    span { class: "ws-error", "{error}" }
+                    span { class: "ws-error", {crate::os_words::words(&error)} }
                 }
             }
             if let Some(note) = &settings.agents_path_note {
@@ -171,7 +171,7 @@ fn Tools(view: WelcomeView) -> Element {
             if !tools.errors.is_empty() {
                 div { class: "ws-note welcome-output", role: "alert",
                     for line in tools.errors.iter() {
-                        div { key: "{line}", class: "ws-error", "{line}" }
+                        div { key: "{line}", class: "ws-error", {crate::os_words::words(&line)} }
                     }
                 }
             }
@@ -213,11 +213,11 @@ fn Phone(view: WelcomeView) -> Element {
                 }
             }
             if let Some(notice) = &settings.devices_notice {
-                div { class: "ws-note", role: "status", "{notice}" }
+                div { class: "ws-note", role: "status", {crate::os_words::words(&notice)} }
             }
             for error in settings.devices_error.iter().chain(phone.and_then(|p| p.error.as_ref())) {
                 div { key: "{error}", class: "ws-note", role: "alert",
-                    span { class: "ws-error", "{error}" }
+                    span { class: "ws-error", {crate::os_words::words(&error)} }
                 }
             }
         }

@@ -8,7 +8,7 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
-use crate::Git;
+use crate::{Git, output_whole};
 use serde_json::Value;
 use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
@@ -259,7 +259,7 @@ fn has_config(dir: &Path) -> bool {
 /// The repository's effective rules from `npx --no-install commitlint --print-config json`;
 /// `None` when it cannot run (no Node, commitlint not installed, a broken config).
 async fn print_config(dir: &Path, config: &ConfigCommand) -> Option<LintRules> {
-    let mut command = Command::new(&config.program);
+    let mut command: Command = ot_platform::program::command(&config.program, None).into();
     command
         .args(&config.args)
         .current_dir(dir)
@@ -267,7 +267,7 @@ async fn print_config(dir: &Path, config: &ConfigCommand) -> Option<LintRules> {
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true);
-    let out = match tokio::time::timeout(PRINT_CONFIG_TIMEOUT, command.output()).await {
+    let out = match tokio::time::timeout(PRINT_CONFIG_TIMEOUT, output_whole(&mut command)).await {
         Ok(Ok(out)) if out.status.success() => out,
         Ok(Ok(out)) => {
             tracing::debug!(status = %out.status, "commitlint --print-config failed");
@@ -526,10 +526,9 @@ mod tests {
     }
 
     fn fake(dir: &Path, name: &str, body: &str) -> ConfigCommand {
-        use std::os::unix::fs::PermissionsExt;
         let path = dir.join(name);
         std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("write");
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        ot_platform::files::set_mode(&path, 0o755).expect("chmod");
         ConfigCommand {
             program: path.display().to_string(),
             args: Vec::new(),

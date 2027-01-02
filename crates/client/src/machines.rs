@@ -54,7 +54,7 @@ pub fn machines_dir() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os(MACHINES_DIR_ENV).filter(|d| !d.is_empty()) {
         return Some(PathBuf::from(dir));
     }
-    std::env::var_os("HOME").map(|home| PathBuf::from(home).join(MACHINES_DIR))
+    ot_platform::home_dir().map(|home| home.join(MACHINES_DIR))
 }
 
 /// The machines the daemon `local` is linked to, by name.

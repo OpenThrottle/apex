@@ -42,8 +42,16 @@ pub fn sessions_db(var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
     if let Some(root) = set("GOOSE_PATH_ROOT") {
         return Some(root.join("data").join("sessions").join("sessions.db"));
     }
-    let data =
-        set("XDG_DATA_HOME").or_else(|| set("HOME").map(|h| h.join(".local").join("share")))?;
+    let home = || ot_platform::home_from(&var).filter(|home| home.is_absolute());
+    if cfg!(windows) {
+        let data = set("APPDATA")
+            .or_else(|| Some(home()?.join("AppData").join("Roaming")))?
+            .join("Block")
+            .join("goose")
+            .join("data");
+        return Some(data.join("sessions").join("sessions.db"));
+    }
+    let data = set("XDG_DATA_HOME").or_else(|| Some(home()?.join(".local").join("share")))?;
     Some(data.join("goose").join("sessions").join("sessions.db"))
 }
 
@@ -211,6 +219,22 @@ mod tests {
         assert_eq!(subagent_id(&bad), None);
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn the_store_is_in_the_roaming_folder() {
+        let found = |name: &'static str, value: &'static str| {
+            sessions_db(move |asked| (asked == name).then(|| OsString::from(value)))
+        };
+        let store = |root: &str| Some(Path::new(root).join("sessions/sessions.db"));
+        assert_eq!(found("GOOSE_PATH_ROOT", "C:/r"), store("C:/r/data"));
+        assert_eq!(found("APPDATA", "C:/a"), store("C:/a/Block/goose/data"));
+        assert_eq!(
+            found("USERPROFILE", "C:/h"),
+            store("C:/h/AppData/Roaming/Block/goose/data")
+        );
+    }
+
+    #[cfg(unix)]
     #[test]
     fn the_store_is_found_under_a_path_root_or_the_data_home() {
         let var = |pairs: &'static [(&'static str, &'static str)]| {

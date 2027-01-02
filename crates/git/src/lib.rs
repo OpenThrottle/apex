@@ -42,7 +42,7 @@ pub use diff::{
 };
 pub use fast_clone::{WORKTREE_CACHE_UNUSED, unused_worktree_caches, worktree_caches_size};
 pub use files::{FileList, ignored_paths, list_files};
-pub use git::{Git, GitError, GitOutput};
+pub use git::{Git, GitError, GitOutput, output_whole};
 pub use inspect::{
     current_branch, default_branch, has_unpushed, is_ancestor, is_dirty, main_checkout, origin_url,
     remote_tracking_copies, submodule_paths, toplevel,

@@ -56,7 +56,7 @@ fn git(dir: &Path, args: &[&str]) -> anyhow::Result<()> {
 impl Rig {
     async fn start() -> anyhow::Result<Self> {
         let dir = tempfile::tempdir()?;
-        let base = dir.path().canonicalize()?;
+        let base = ot_platform::files::canonicalize(dir.path())?;
         let primary = base.join("apex");
         std::fs::create_dir_all(&primary)?;
         git(&primary, &["init", "-q", "-b", "main"])?;

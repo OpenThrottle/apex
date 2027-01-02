@@ -184,7 +184,7 @@ ensure_link() {
       echo -e "- ${YELLOW} Skipping $rel (could not remove mismatched symlink)${NC}"
       return 1
     fi
-    if ! ln -s "$(relative_path "$target" "$source_abs")" "$target"; then
+    if ! make_link "$source_abs" "$target"; then
       echo -e "- ${YELLOW} Skipping $rel (could not recreate symlink)${NC}"
       return 1
     fi
@@ -206,7 +206,7 @@ ensure_link() {
       echo -e "- ${YELLOW} Skipping $rel (could not create parent directory)${NC}"
       return 1
     fi
-    if ! ln -s "$(relative_path "$target" "$source_abs")" "$target"; then
+    if ! make_link "$source_abs" "$target"; then
       echo -e "- ${YELLOW} Skipping $rel (could not create symlink)${NC}"
       return 1
     fi
@@ -456,6 +456,7 @@ if [ "$CHECK_MODE" = false ]; then
       fi
     done
   done
+  ignore_junctions
 fi
 
 # In check mode, verify agent dirs contain nothing extra, and that no rogue

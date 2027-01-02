@@ -53,23 +53,22 @@ fn git_in(dir: &Path, args: &[&str]) -> anyhow::Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
 
-/// The stand-in `claude`: every call is logged; a prompt with `MODE_FAIL` fails, one with
+/// The stand-in `claude`: it knows no account; every other call is logged; a prompt with `MODE_FAIL` fails, one with
 /// `MODE_BLOCK` reports its task blocked, one with
 /// `MODE_FLAKY` fails until the fixed file exists, `MODE_HANG` sleeps, any other writes a file
 /// (only inside a run's worktree) and succeeds,
 /// `MODE_SLOW` after a second, `MODE_GATE` once the gate file exists. `MODE_CONFLICT` writes
 /// `shared.txt` rather than a file named for its process.
 fn stand_in(base: &Path) -> anyhow::Result<PathBuf> {
-    use std::os::unix::fs::PermissionsExt as _;
     let script = base.join("fake-claude");
     let body = format!(
-        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{log}'\ncase \"$*\" in\n  *MODE_FAIL*) exit 3 ;;\n  *MODE_BLOCK*) printf '%s\\n' '{BLOCKED}'; exit 0 ;;\n  *MODE_FLAKY*) [ -f '{fixed}' ] || exit 3 ;;\n  *MODE_HANG*) exec sleep 120 ;;\n  *MODE_SLOW*) sleep 1 ;;\nesac\ncase \"$*\" in\n  *MODE_GATE*) while [ ! -f '{gate}' ]; do sleep 0.05; done ;;\nesac\ncase \"$PWD\" in\n  */worktrees/*) case \"$*\" in\n      *MODE_CONFLICT*) printf 'from the loop\\n' > shared.txt ;;\n      *) printf 'work by %s\\n' \"$$\" > \"work-$$.txt\" ;;\n    esac ;;\nesac\nprintf '%s\\n' '{SUCCESS}'\n",
+        "#!/bin/sh\ncase \"$1\" in --version) echo '0.0.0 (fake)'; exit 0 ;; auth) exit 1 ;; esac\nprintf '%s\\n' \"$*\" >> '{log}'\ncase \"$*\" in\n  *MODE_FAIL*) exit 3 ;;\n  *MODE_BLOCK*) printf '%s\\n' '{BLOCKED}'; exit 0 ;;\n  *MODE_FLAKY*) [ -f '{fixed}' ] || exit 3 ;;\n  *MODE_HANG*) exec sleep 120 ;;\n  *MODE_SLOW*) sleep 1 ;;\nesac\ncase \"$*\" in\n  *MODE_GATE*) while [ ! -f '{gate}' ]; do sleep 0.05; done ;;\nesac\ncase \"$PWD\" in\n  */worktrees/*) case \"$*\" in\n      *MODE_CONFLICT*) printf 'from the loop\\n' > shared.txt ;;\n      *) printf 'work by %s\\n' \"$$\" > \"work-$$.txt\" ;;\n    esac ;;\nesac\nprintf '%s\\n' '{SUCCESS}'\n",
         log = base.join("calls.log").display(),
         gate = base.join("gate").display(),
         fixed = base.join("fixed").display(),
     );
     std::fs::write(&script, body)?;
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))?;
+    ot_platform::files::set_mode(&script, 0o755)?;
     Ok(script)
 }
 
@@ -90,7 +89,7 @@ impl Rig {
     /// [`Rig::new`] with `disk` as the service's disk check.
     async fn with_disk_check(disk: Arc<dyn DiskCheck>) -> anyhow::Result<Self> {
         let dir = tempfile::tempdir()?;
-        let base = dir.path().canonicalize()?;
+        let base = ot_platform::files::canonicalize(dir.path())?;
         let work = base.join("work");
         std::fs::create_dir_all(&work)?;
         git_in(&work, &["init", "-q", "-b", "main"])?;
@@ -158,12 +157,17 @@ impl Rig {
             pr_watch_every: None,
             item_watch_every: None,
             power: Arc::new(power.clone()),
-            drivers: Some(Drivers::default().with(
-                "claude",
-                Arc::new(ClaudeDriver {
-                    program: program.into(),
-                }),
-            )),
+            drivers: Some(
+                Drivers::default()
+                    .with(
+                        "claude",
+                        Arc::new(ClaudeDriver {
+                            program: program.clone().into(),
+                        }),
+                    )
+                    // Whether or not this machine has the real one.
+                    .installed_at("claude", program),
+            ),
             run_scheduler: false,
             worker: ot_jobs::WorkerConfig {
                 idle_poll: Duration::from_millis(20),

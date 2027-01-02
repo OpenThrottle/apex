@@ -8,7 +8,7 @@ use std::time::Duration;
 use anyhow::{Context as _, ensure};
 use ot_client::domain::{
     AnsweredBy, AutomationId, AutomationRun, AutomationRunTrigger, ITEM_FIELDS, NewAutomation,
-    NewIssue, PULL_REQUEST_FIELDS, TurnStatus, UnixMillis, WebhookConfig,
+    PULL_REQUEST_FIELDS, TurnStatus, UnixMillis, WebhookConfig,
 };
 use ot_client::{CommandLogEvent, OtApiClient as _};
 use serde_json::{Value, json};
@@ -36,6 +36,10 @@ fn example<'a>(text: &'a str, name: &str) -> anyhow::Result<&'a str> {
 fn with_ot(line: &str) -> anyhow::Result<String> {
     let ot = bins::ot()?;
     let folder = ot.parent().context("no folder")?;
+    if cfg!(windows) {
+        // otd puts its own folder, the same one, last on the PATH.
+        return Ok(line.to_owned());
+    }
     Ok(format!("PATH='{}':\"$PATH\" {line}", folder.display()))
 }
 
@@ -149,7 +153,13 @@ print("ended")
     let at = UnixMillis(UnixMillis::now().0 + 63_000).to_iso();
     let once = json!({"kind": "once", "at": at.get(..16).context("no minute")?});
     let mut automations = Vec::new();
-    for (name, command) in [("shell", "sh tick.sh"), ("python", "python3 tick.py")] {
+    // Python goes by another name on Windows, if it is installed.
+    let python = if cfg!(windows) {
+        "sh tick.sh"
+    } else {
+        "python3 tick.py"
+    };
+    for (name, command) in [("shell", "sh tick.sh"), ("python", python)] {
         let mut automation = rig.automation(name, command, &once).await?;
         // They share a folder: each waits for the other's run instead of skipping its own.
         automation.draft.overlap = serde_json::from_value(json!({"kind": "queue"}))?;
@@ -344,13 +354,9 @@ async fn a_thread_a_script_started_is_under_its_run_and_stops_with_it() -> anyho
 
 /// A stand-in for a script an example calls: it says it ran, and with what.
 fn stand_in(work: &Path, name: &str) -> anyhow::Result<()> {
-    use std::os::unix::fs::PermissionsExt as _;
     let path = work.join(name);
     std::fs::write(&path, format!("#!/bin/sh\necho \"{name} $*\" >> ran\n"))?;
-    Ok(std::fs::set_permissions(
-        &path,
-        std::fs::Permissions::from_mode(0o755),
-    )?)
+    Ok(ot_platform::files::set_mode(&path, 0o755)?)
 }
 
 #[tokio::test]
@@ -380,12 +386,14 @@ async fn the_bash_example_runs_as_the_docs_and_the_skill_have_it() -> anyhow::Re
 }
 
 /// An agent that answers every message with the same words.
+#[cfg(unix)]
 const AGENT: &str = r#"
 echo turn >> turns
 echo '{"type":"assistant","message":{"id":"m","role":"assistant","content":[{"type":"text","text":"Likely a bug"}]},"session_id":"s"}'
 echo '{"type":"result","subtype":"success","is_error":false,"result":"Likely a bug","session_id":"s","total_cost_usd":0}'
 "#;
 
+#[cfg(unix)]
 #[tokio::test]
 async fn the_webhook_example_runs_as_the_docs_have_it() -> anyhow::Result<()> {
     let rig = Rig::start_with_agent(AGENT).await?;
@@ -405,6 +413,7 @@ async fn the_webhook_example_runs_as_the_docs_have_it() -> anyhow::Result<()> {
 
 /// By Run now, which writes the same `item`: the fake tracker of a real `otd` dates what is filed
 /// there in the past, so its watch never counts it. `ot-service`'s `item_triggers` covers the watch.
+#[cfg(unix)]
 #[tokio::test]
 async fn the_issue_example_runs_as_the_docs_have_it() -> anyhow::Result<()> {
     let rig = Rig::start_with_agent_and(AGENT, &["--forge", "fake"]).await?;
@@ -418,9 +427,9 @@ async fn the_issue_example_runs_as_the_docs_have_it() -> anyhow::Result<()> {
         .await?;
     let repository = automation.draft.workspace.repository_id();
     let id = create(&rig, automation).await?;
-    let issue = NewIssue {
+    let issue = ot_client::domain::NewIssue {
         title: "$(touch pwned) It breaks".to_owned(),
-        ..NewIssue::default()
+        ..ot_client::domain::NewIssue::default()
     };
     let key = rig.client.issues_create(repository, issue, None).await?.key;
     let run = rig

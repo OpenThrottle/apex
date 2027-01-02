@@ -4,7 +4,6 @@
 //! automation's list without a card. The stand-in plays `fixtures/replays/claude/permission-prompt-allow`
 //! with the command of each run put in, logs its argv and every answer the daemon writes back.
 
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::time::Duration;
 
@@ -90,7 +89,7 @@ fn write_stand_in(dir: &Path) -> anyhow::Result<std::path::PathBuf> {
             probe = common::FAKE_CLI_PROBE,
         ),
     )?;
-    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755))?;
+    ot_platform::files::set_mode(&fake, 0o755)?;
     Ok(fake)
 }
 
@@ -110,7 +109,7 @@ fn git(dir: &Path, args: &[&str]) -> anyhow::Result<()> {
 impl Rig {
     async fn start() -> anyhow::Result<Self> {
         let dir = tempfile::tempdir()?;
-        let work = dir.path().canonicalize()?.join("work");
+        let work = ot_platform::files::canonicalize(dir.path())?.join("work");
         std::fs::create_dir(&work)?;
         git(&work, &["init", "-q", "-b", "main"])?;
         std::fs::write(work.join("a.txt"), "a")?;
@@ -506,7 +505,7 @@ async fn real_asking_automation_run(driver: &str, model: &str) -> anyhow::Result
 
 async fn real_run(driver: &str, model: &str, asks: bool) -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
-    let work = dir.path().canonicalize()?.join("work");
+    let work = ot_platform::files::canonicalize(dir.path())?.join("work");
     std::fs::create_dir(&work)?;
     git(&work, &["init", "-q", "-b", "main"])?;
     git(
@@ -748,7 +747,7 @@ async fn a_real_pi_automation_run_runs_only_its_allowed_commands() -> anyhow::Re
 async fn real_grant_run(driver: &str, model: &str) -> anyhow::Result<()> {
     const TARGET: &str = "touch granted.txt";
     let dir = tempfile::tempdir()?;
-    let work = dir.path().canonicalize()?.join("work");
+    let work = ot_platform::files::canonicalize(dir.path())?.join("work");
     std::fs::create_dir(&work)?;
     git(&work, &["init", "-q", "-b", "main"])?;
     git(

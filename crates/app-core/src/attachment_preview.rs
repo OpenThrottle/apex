@@ -175,7 +175,9 @@ impl AttachmentPreview {
             note: loaded.and_then(|l| l.note.clone()),
             can_show_source: loaded.is_some_and(|l| l.markdown),
             show_source: open.source,
-            can_open: cfg!(target_os = "macos") && loaded.is_some() && open.id.is_some(),
+            can_open: cfg!(any(target_os = "macos", windows))
+                && loaded.is_some()
+                && open.id.is_some(),
             // The composer knows: the app fills these in.
             can_mark_up: false,
             can_revert: false,

@@ -329,14 +329,14 @@ async fn delegate_chat_starts_a_child_on_a_linked_machine() -> anyhow::Result<()
     assert_eq!(nowhere.is_error, Some(true));
 
     // A hand-made file is imported once, then deleted.
-    use std::os::unix::fs::PermissionsExt as _;
+
     std::fs::create_dir_all(&machines)?;
     let gone = machines.join("gone.json");
     std::fs::write(
         &gone,
         r#"{"token":"t","fingerprint":"ab","addresses":["127.0.0.1:1"]}"#,
     )?;
-    std::fs::set_permissions(&gone, std::fs::Permissions::from_mode(0o600))?;
+    ot_platform::files::set_mode(&gone, 0o600)?;
     let unreachable = read(format!("openthrottle://chat/{child_id}?machine=gone")).await?;
     let text = text_of(&unreachable.content);
     ensure!(

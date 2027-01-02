@@ -143,7 +143,9 @@ async fn a_question_times_out_at_its_first_deadline_and_the_run_goes_on() -> any
 async fn a_run_waits_no_longer_than_the_process_that_asks() -> anyhow::Result<()> {
     let rig = Rig::start("success").await?;
     let run = waiting_run(&rig).await?;
-    let mut process = tokio::process::Command::new("sleep").arg("300").spawn()?;
+    let mut process = tokio::process::Command::new(ot_platform::shell::sh_here())
+        .args(["-c", "exec sleep 300"])
+        .spawn()?;
     let mut ship = ship(&run, None);
     ship["pid"] = json!(process.id());
     // Its call ends with its connection.

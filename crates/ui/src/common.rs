@@ -4,6 +4,8 @@ use dioxus::prelude::*;
 use ot_app_core::driver::Controller;
 use ot_app_core::{Control, Intent, Tip, Tone};
 
+use crate::os_words::words;
+
 /// Sends an intent to the app model.
 pub(crate) fn send(intent: Intent) {
     match &intent {
@@ -19,7 +21,7 @@ pub(crate) fn send(intent: Intent) {
 /// with ⌘ on macOS and `Ctrl+` elsewhere (the shortcuts listen for the same modifier, see
 /// `shortcuts.rs`).
 pub(crate) fn control_tip(control: Control) -> Tip {
-    control.tooltip(cfg!(target_os = "macos"))
+    control.tooltip(ot_app_core::host_os::os().is_apple())
 }
 
 /// Copies `text` through app-core, which asks the platform to write it and confirms with a
@@ -86,7 +88,7 @@ pub(crate) const fn tone(tone: Tone) -> &'static str {
 /// A coloured status label.
 #[component]
 pub fn Pill(label: String, tone: Tone) -> Element {
-    rsx! { span { class: "pill {self::tone(tone)}", "{label}" } }
+    rsx! { span { class: "pill {self::tone(tone)}", {words(&label)} } }
 }
 
 /// A coloured dot, pulsing while `active`; an outlined ring while `queued` (committed, not started).
@@ -121,7 +123,7 @@ pub fn Progress(value: f32, tone: Option<Tone>, queued: Option<bool>) -> Element
 /// A message bar (banner) in a tone.
 #[component]
 pub fn Banner(text: String, tone: Tone) -> Element {
-    rsx! { div { class: "banner {self::tone(tone)}", "{text}" } }
+    rsx! { div { class: "banner {self::tone(tone)}", {words(&text)} } }
 }
 
 /// A button that follows the view's `can_*` flag and explains itself when disabled.
@@ -141,7 +143,7 @@ pub fn ActionButton(
     let tip = if enabled {
         String::new()
     } else {
-        reason.clone().unwrap_or_default()
+        words(&reason.clone().unwrap_or_default())
     };
     rsx! {
         div { class: "action",
@@ -151,10 +153,10 @@ pub fn ActionButton(
                 disabled: !enabled,
                 "data-tip": "{tip}",
                 onclick: move |_| onclick.call(()),
-                "{label}"
+                {words(&label)}
             }
             if !enabled && let Some(reason) = reason {
-                div { class: "caption", "{reason}" }
+                div { class: "caption", {words(&reason)} }
             }
         }
     }
@@ -175,7 +177,7 @@ pub fn ConfirmButton(
     if asking() && enabled {
         return rsx! {
             div { class: "action confirm",
-                div { class: "caption", "{prompt}" }
+                div { class: "caption", {words(&prompt)} }
                 div { class: "actions",
                     button {
                         class: "btn danger",
@@ -184,7 +186,7 @@ pub fn ConfirmButton(
                             asking.set(false);
                             onconfirm.call(());
                         },
-                        "{confirm_label}"
+                        {words(&confirm_label)}
                     }
                     button { class: "btn", "data-slot": "button", onclick: move |_| asking.set(false), "Cancel" }
                 }
@@ -194,7 +196,7 @@ pub fn ConfirmButton(
     let tip = if enabled {
         String::new()
     } else {
-        reason.clone().unwrap_or_default()
+        words(&reason.clone().unwrap_or_default())
     };
     rsx! {
         div { class: "action",
@@ -204,10 +206,10 @@ pub fn ConfirmButton(
                 disabled: !enabled,
                 "data-tip": "{tip}",
                 onclick: move |_| asking.set(true),
-                "{label}"
+                {words(&label)}
             }
             if !enabled && let Some(reason) = reason {
-                div { class: "caption", "{reason}" }
+                div { class: "caption", {words(&reason)} }
             }
         }
     }
@@ -420,7 +422,7 @@ pub fn Modal(
                         document::eval(&format!("const selector = {selector};{MODAL_KEYS}"));
                     }
                 },
-                header { class: "modal-head", h2 { class: "h2", "{title}" } }
+                header { class: "modal-head", h2 { class: "h2", {words(&title)} } }
                 div { class: "modal-body", {children} }
                 footer { class: "modal-foot", {footer} }
             }
@@ -475,7 +477,7 @@ pub fn Field(label: String, value: String) -> Element {
 /// A centred empty state.
 #[component]
 pub fn Empty(text: String) -> Element {
-    rsx! { div { class: "empty", "{text}" } }
+    rsx! { div { class: "empty", {words(&text)} } }
 }
 
 const ICON_DISCLOSURE: &str = "M9 18l6-6-6-6";

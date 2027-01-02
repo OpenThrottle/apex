@@ -55,7 +55,7 @@ impl TurnGuard {
         checkouts: Vec<PathBuf>,
         ot_bin: Option<&Path>,
     ) -> Self {
-        let home = std::env::var_os("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from);
+        let home = ot_platform::home_dir().unwrap_or_else(|| PathBuf::from("/"));
         let mut context = Context::new(worktree, home);
         context.screenshot_dir = screenshot_dir;
         context.checkouts = checkouts;

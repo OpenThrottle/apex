@@ -239,19 +239,28 @@ pub(crate) fn session_view(
 /// daemon) has no home of ours to match, so a `/Users/<name>` or `/home/<name>` prefix counts too.
 #[must_use]
 pub fn abbreviate_home(path: &str, home: Option<&str>) -> String {
+    let (path, home) = (
+        ot_api::domain::slashed(path),
+        home.map(ot_api::domain::slashed),
+    );
     let under = |prefix: &str| {
         let rest = path.strip_prefix(prefix)?;
         (rest.is_empty() || rest.starts_with('/')).then(|| format!("~{rest}"))
     };
     if let Some(home) = home
+        .as_deref()
         .map(|h| h.trim_end_matches('/'))
         .filter(|h| !h.is_empty())
         && let Some(short) = under(home)
     {
         return short;
     }
+    let local = path
+        .get(2..)
+        .filter(|_| ot_api::domain::has_drive(&path))
+        .unwrap_or(&path);
     for root in ["/Users/", "/home/"] {
-        if let Some(rest) = path.strip_prefix(root) {
+        if let Some(rest) = local.strip_prefix(root) {
             let (user, tail) = rest.split_once('/').map_or((rest, ""), |(u, t)| (u, t));
             if !user.is_empty() {
                 return if tail.is_empty() {
@@ -262,7 +271,7 @@ pub fn abbreviate_home(path: &str, home: Option<&str>) -> String {
             }
         }
     }
-    path.to_owned()
+    path.into_owned()
 }
 
 fn context_view(context: &SessionContext) -> Option<ContextView> {
@@ -503,6 +512,8 @@ pub(crate) mod tests {
         // Not under this home, but the /Users/<name> shape still reads as one.
         assert_eq!(abbreviate_home("/Users/mattx/dev", home), "~/dev");
         assert_eq!(abbreviate_home("/srv/apex", home), "/srv/apex");
+        assert_eq!(abbreviate_home(r"C:\Users\ann\dev", home), "~/dev");
+        assert_eq!(abbreviate_home("D:/dev", Some(r"D:\")), "~/dev");
         // A path from another machine.
         assert_eq!(
             abbreviate_home("/Users/ann/dev", Some("/home/phone")),

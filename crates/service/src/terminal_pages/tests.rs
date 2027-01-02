@@ -178,8 +178,8 @@ async fn a_browser_that_is_set_is_kept_even_empty() -> anyhow::Result<()> {
     let launcher = given(None).unwrap_or_default();
     assert!(launcher.ends_with("/bin/ot-open-url"), "{launcher}");
     assert_eq!(
-        std::fs::metadata(&launcher)?.permissions().mode() & 0o777,
-        0o700
+        ot_platform::files::mode(&std::fs::metadata(&launcher)?),
+        Some(0o700)
     );
     Ok(())
 }
@@ -187,7 +187,7 @@ async fn a_browser_that_is_set_is_kept_even_empty() -> anyhow::Result<()> {
 #[test]
 fn the_launcher_is_one_plain_path_or_nothing() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
-    let root = std::fs::canonicalize(dir.path())?;
+    let root = ot_platform::files::canonicalize(dir.path())?;
     let ot = root.join("an app's folder").join("ot");
     let socket = root.join("otd.sock");
     assert_eq!(launcher(&root, &ot, &socket), None, "no such ot");
@@ -195,7 +195,7 @@ fn the_launcher_is_one_plain_path_or_nothing() -> anyhow::Result<()> {
     std::fs::create_dir_all(root.join("an app's folder"))?;
     // It prints what it is run with, so the quoting is the shell's to judge.
     std::fs::write(&ot, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n")?;
-    std::fs::set_permissions(&ot, std::fs::Permissions::from_mode(0o755))?;
+    ot_platform::files::set_mode(&ot, 0o755)?;
 
     let path = launcher(&root, &ot, &socket).unwrap_or_default();
     let out = std::process::Command::new(&path)

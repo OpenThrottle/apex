@@ -8,7 +8,6 @@
 //! host-dependent tests are. (A real `sshd` would need a login for the test user; the stand-in is
 //! the same code path up to the `ssh` binary.)
 
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -96,7 +95,7 @@ impl Host {
                 &path,
                 format!("#!/bin/sh\nexec '{}' \"$@\"\n", real.display()),
             )?;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
+            ot_platform::files::set_mode(&path, 0o755)?;
         }
         let release = root.join("release");
         std::fs::create_dir_all(&release)?;
@@ -163,7 +162,7 @@ exec sh -c "$last"
                 root = root.display(),
             ),
         )?;
-        std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755))?;
+        ot_platform::files::set_mode(&ssh, 0o755)?;
         Ok(Some(Self {
             control: root.join("control"),
             _tmp: tmp,
@@ -195,7 +194,7 @@ impl Drop for Host {
         if let Ok(ot) = common::bins::ot() {
             let _ = Command::new(ot)
                 .args(["daemon", "stop"])
-                .env("HOME", &self.home)
+                .env(ot_platform::HOME_VAR, &self.home)
                 .env_remove("OTD_SOCKET")
                 .env_remove("OTD_DB")
                 .output();
@@ -250,8 +249,8 @@ async fn adding_an_ssh_host_installs_starts_and_links_it() -> anyhow::Result<()>
     );
 
     // The socket folder is private.
-    let mode = std::fs::metadata(&host.control)?.permissions().mode() & 0o777;
-    assert_eq!(mode, 0o700);
+    let mode = ot_platform::files::mode(&std::fs::metadata(&host.control)?);
+    assert_eq!(mode, cfg!(unix).then_some(0o700));
 
     // Adding it again reuses the otd that is there.
     let again = client.machines_test_ssh("testhost".to_owned()).await?;
@@ -361,7 +360,7 @@ async fn a_host_that_wants_a_password_asks_for_a_sign_in_instead_of_failing() ->
         &refusing,
         "#!/bin/sh\necho 'me@testhost: Permission denied (publickey,password).' >&2\nexit 255\n",
     )?;
-    std::fs::set_permissions(&refusing, std::fs::Permissions::from_mode(0o755))?;
+    ot_platform::files::set_mode(&refusing, 0o755)?;
     let dir = tempfile::tempdir()?;
     let daemon = Daemon::start_with_env(
         dir.path(),

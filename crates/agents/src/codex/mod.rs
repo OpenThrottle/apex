@@ -492,7 +492,7 @@ pub fn codex_home(var: impl Fn(&str) -> Option<OsString>) -> Option<std::path::P
             .filter(|v| !v.is_empty())
             .map(std::path::PathBuf::from)
     };
-    set("CODEX_HOME").or_else(|| set("HOME").map(|home| home.join(".codex")))
+    set("CODEX_HOME").or_else(|| ot_platform::home_from(&var).map(|home| home.join(".codex")))
 }
 
 /// Decodes one Codex run.

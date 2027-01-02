@@ -4,7 +4,6 @@
 //! cannot change it.
 
 use crate::common;
-use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 
 use crate::common::{Daemon, Timing, is_code};
@@ -101,8 +100,8 @@ async fn it_is_off_by_default_and_the_setting_survives_a_restart() -> anyhow::Re
     // The file is private to the user and says what was set.
     let file = dir.path().join("phone-access.json");
     assert_eq!(
-        std::fs::metadata(&file)?.permissions().mode() & 0o777,
-        0o600
+        ot_platform::files::mode(&std::fs::metadata(&file)?),
+        cfg!(unix).then_some(0o600)
     );
     let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&file)?)?;
     assert_eq!(saved["enabled"], true);
@@ -431,8 +430,8 @@ async fn a_remote_desktop_pairs_from_a_payload_then_connects_from_its_credential
     .map_err(|_| anyhow::anyhow!("pairing thread panicked"))??;
     assert!(matches!(paired, Source::Remote { .. }));
     assert_eq!(
-        std::fs::metadata(&creds)?.permissions().mode() & 0o777,
-        0o600
+        ot_platform::files::mode(&std::fs::metadata(&creds)?),
+        cfg!(unix).then_some(0o600)
     );
     let devices = local.device_list().await?;
     assert_eq!(devices.len(), 1);
@@ -469,12 +468,15 @@ async fn a_remote_desktop_pairs_from_a_payload_then_connects_from_its_credential
     assert!(settings.phone_access.is_none() && !settings.can_pair);
 
     // A credentials file that other users can read is refused, naming the fix.
-    std::fs::set_permissions(&creds, std::fs::Permissions::from_mode(0o644))?;
-    let refused = source_from_env(&env(false), home.path());
-    assert!(
-        refused.is_err_and(|err| err.to_string().contains("chmod 600")),
-        "a world-readable token file was accepted"
-    );
+    #[cfg(unix)]
+    {
+        ot_platform::files::set_mode(&creds, 0o644)?;
+        let refused = source_from_env(&env(false), home.path());
+        assert!(
+            refused.is_err_and(|err| err.to_string().contains("chmod 600")),
+            "a world-readable token file was accepted"
+        );
+    }
     otd.kill9().await
 }
 
@@ -496,8 +498,9 @@ async fn a_phone_can_read_settings_but_not_change_what_runs_here() -> anyhow::Re
         .settings_set(SettingsScope::Global, key, json!("/bin/evil"))
         .await;
     assert!(is_code(&set, codes::FORBIDDEN), "{set:?}");
+    let shell = std::env::var("ComSpec").unwrap_or_else(|_| "/bin/sh".to_owned());
     local
-        .settings_set(SettingsScope::Global, key, json!("/bin/sh"))
+        .settings_set(SettingsScope::Global, key, json!(shell))
         .await?;
     let clear = phone.settings_clear(SettingsScope::Global, key).await;
     assert!(is_code(&clear, codes::FORBIDDEN), "{clear:?}");

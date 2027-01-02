@@ -58,7 +58,11 @@ impl DropZone {
             return None;
         }
         event.prevent_default();
-        let files = event.files();
+        let files = if cfg!(windows) {
+            crate::page_drop::files(event)
+        } else {
+            event.files()
+        };
         (!files.is_empty()).then_some(files)
     }
 }

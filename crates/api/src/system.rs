@@ -44,9 +44,23 @@ pub struct DaemonInfo {
     /// How this copy was installed, which decides how it updates.
     #[serde(default = "default_install_method")]
     pub install_method: crate::version::InstallMethod,
+    /// Where secrets are kept; `None` from a daemon that does not say.
+    #[serde(default)]
+    pub secret_store: Option<SecretStoreInfo>,
     /// It has `chat.secrets.add` and `chat.startWithSecrets`; an older daemon does not say.
     #[serde(default)]
     pub takes_secrets: bool,
+}
+
+/// The daemon's secret store: the macOS Keychain or Windows Credential Manager.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SecretStoreInfo {
+    /// What a user knows it as.
+    pub name: String,
+    /// Why it cannot be used; `None` when it answers.
+    #[serde(default)]
+    pub error: Option<String>,
 }
 
 fn default_track() -> crate::version::Track {

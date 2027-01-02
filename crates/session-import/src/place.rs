@@ -75,7 +75,10 @@ impl Placer {
         let Some(folder) = folder else {
             return Ok(Placement::HistoryOnly(HistoryReason::NoFolder));
         };
-        let Ok(dir) = tokio::fs::canonicalize(folder).await else {
+        let Ok(dir) = tokio::fs::canonicalize(folder)
+            .await
+            .map(ot_platform::files::plain)
+        else {
             return Ok(Placement::HistoryOnly(HistoryReason::FolderGone));
         };
         if !dir.is_dir() {
@@ -86,13 +89,16 @@ impl Placer {
             return Ok(Placement::HistoryOnly(HistoryReason::NotGit));
         };
         // `toplevel` is already canonical in git's eyes; compare as folders.
-        let top = tokio::fs::canonicalize(&top).await.unwrap_or(top);
+        let top = tokio::fs::canonicalize(&top)
+            .await
+            .map(ot_platform::files::plain)
+            .unwrap_or(top);
         if top != dir {
             return Ok(Placement::HistoryOnly(HistoryReason::Subfolder));
         }
         let main = main_checkout(&self.git, &dir, &cancel)
             .await?
-            .map(|m| m.canonicalize().unwrap_or(m));
+            .map(|m| ot_platform::files::canonicalize(&m).unwrap_or(m));
         let main = main.unwrap_or_else(|| dir.clone());
         let (repository, primary) = self.register(store, &main, &cancel).await?;
         if main == dir {

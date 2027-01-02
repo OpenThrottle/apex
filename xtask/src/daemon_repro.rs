@@ -11,7 +11,6 @@
 //! first-launch `ot mcp repair`, which re-points the user's agent CLIs, does not run).
 
 use std::fs;
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -200,7 +199,7 @@ fn launch_after_stop(
     // By label: launchd starts it as plain `otd`, so no path is there to match a process on.
     workspace::output(Command::new("launchctl").args(["kill", "TERM", &agent_target()?]))?;
     let asked = Instant::now();
-    while UnixStream::connect(sandbox.socket()).is_ok() {
+    while workspace::socket_answers(&sandbox.socket()) {
         if asked.elapsed() > Duration::from_secs(10) {
             bail!("the daemon did not stop on SIGTERM");
         }
@@ -315,7 +314,7 @@ fn agent_plist(db: &Path) -> String {
 /// Until something accepts on `socket`, or `timeout` after `started`.
 fn wait_for_socket(socket: &Path, started: Instant, timeout: Duration) -> Option<Duration> {
     loop {
-        if UnixStream::connect(socket).is_ok() {
+        if workspace::socket_answers(socket) {
             return Some(started.elapsed());
         }
         if started.elapsed() >= timeout {

@@ -20,7 +20,12 @@ fn context() -> Context {
         extra_folders: Vec::new(),
         screenshot_dir: None,
         home: PathBuf::from(HOME),
-        temp_dirs: vec![PathBuf::from("/tmp"), PathBuf::from("/private/tmp")],
+        // `/tmp` in Git's shell is this folder.
+        temp_dirs: if cfg!(windows) {
+            vec![std::env::temp_dir()]
+        } else {
+            vec![PathBuf::from("/tmp"), PathBuf::from("/private/tmp")]
+        },
         checkouts: vec![PathBuf::from(PRIMARY)],
     }
 }
@@ -381,5 +386,70 @@ fn openthrottle_data_is_under_the_home_folder() {
     assert_eq!(
         context().openthrottle_data(),
         Path::new(HOME).join(".openthrottle/apex")
+    );
+}
+
+#[test]
+fn powershell_is_judged_as_any_shell() {
+    let powershell = |command: &str| tool("PowerShell", json!({ "command": command }));
+    for (command, rule) in [
+        ("Remove-Item -Recurse -Force ~", Rule::RmRoot),
+        ("rm -r $env:USERPROFILE\\Documents", Rule::RmRoot),
+        ("Get-Content $HOME\\.ssh\\id_ed25519", Rule::Ssh),
+        ("type .env", Rule::EnvFile),
+        (
+            "cmd /c \"type %USERPROFILE%\\.aws\\credentials\"",
+            Rule::Credentials,
+        ),
+        ("git push --force", Rule::GitForcePush),
+        ("Start-Process x -Verb RunAs", Rule::Sudo),
+    ] {
+        assert_eq!(powershell(command), Some(rule), "{command}");
+    }
+    for command in [
+        "Remove-Item -Recurse -Force target",
+        "rd /s /q target\\debug",
+        "Get-ChildItem -Recurse src | Select-String '.env'",
+        "cargo test; git push",
+    ] {
+        assert_eq!(powershell(command), None, "{command}");
+    }
+}
+
+/// On Windows the paths a tool names have a drive and any case.
+#[cfg(windows)]
+#[test]
+fn windows_paths_are_judged() {
+    let context = Context {
+        cwd: PathBuf::from(r"C:\guard-home\me\wt"),
+        worktree: PathBuf::from(r"C:\guard-home\me\wt"),
+        extra_folders: Vec::new(),
+        screenshot_dir: None,
+        home: PathBuf::from(r"C:\guard-home\me"),
+        temp_dirs: vec![PathBuf::from(r"C:\guard-temp")],
+        checkouts: vec![PathBuf::from(r"D:\code\apex")],
+    };
+    let rule = |name: &str, input| rule_of(judge(name, &input, &context));
+    let command = |line: &str| rule("Bash", json!({ "command": line }));
+    let write = |path: &str| rule("Write", json!({ "file_path": path }));
+    assert_eq!(
+        command(r#"cat "C:\Guard-Home\me\.SSH\id_rsa""#),
+        Some(Rule::Ssh)
+    );
+    assert_eq!(
+        command("cat /c/guard-home/me/.aws/credentials"),
+        Some(Rule::Credentials)
+    );
+    assert_eq!(command("rm -rf /d/code"), Some(Rule::RmRoot));
+    assert_eq!(command(r"Remove-Item -Recurse D:\"), Some(Rule::RmRoot));
+    assert_eq!(command(r"rd /s /q build"), None);
+    assert_eq!(write(r"C:\GUARD-HOME\me\wt\src\a.rs"), None);
+    assert_eq!(write(r"src\a.rs"), None);
+    assert_eq!(write(r"C:\guard-temp\a"), None);
+    assert_eq!(write(r"C:\elsewhere\a"), Some(Rule::WriteOutside));
+    let gh = "~/AppData/Roaming/GitHub CLI/hosts.yml";
+    assert_eq!(
+        rule("Read", json!({ "file_path": gh })),
+        Some(Rule::Credentials)
     );
 }

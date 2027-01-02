@@ -45,7 +45,7 @@ impl Environment {
         let var = |name: &str| std::env::var_os(name).map(PathBuf::from);
         Self {
             platform: Platform::current(),
-            home: var(if cfg!(windows) { "USERPROFILE" } else { "HOME" }),
+            home: ot_platform::home_dir(),
             app_data: var("APPDATA"),
             local_app_data: var("LOCALAPPDATA"),
         }

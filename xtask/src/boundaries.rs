@@ -26,6 +26,9 @@ use crate::workspace;
 /// `api ← client ← app-core ← ui ← app`, `ffi ← {app-core, client}`.
 pub(crate) const LAYERS: &[(&str, &[&str])] = &[
     ("ot-domain", &[]),
+    // What differs between operating systems (plan 01a291c5): the home folder, owner-only files and
+    // process groups. A leaf on `std` alone, so any crate may use it.
+    ("ot-platform", &[]),
     // Markdown parsing (ADR-23): a leaf, so app-core, ui, ffi, search and cli can all use it.
     ("ot-markdown", &[]),
     // Chart geometry (plan ed3dae8b): a leaf like ot-markdown; app-core builds, both UIs draw.
@@ -47,25 +50,25 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
     // Running git, creating worktrees and reading `.openthrottle/` files, shared by ot-loop and
     // ot-chat. `ot-domain` for how a site entry is normalized (plan 01a2631d), `ot-automation` for
     // the allowed-command rules a verify command is checked by (plan 01a26879).
-    ("ot-git", &["ot-domain", "ot-automation"]),
+    ("ot-git", &["ot-platform", "ot-domain", "ot-automation"]),
     // What an agent needs to triage a problem with OpenThrottle (plan 01a2c5bb): the masked report, the
     // playbook and the source. otd and `ot triage` share it, so it needs no daemon.
-    ("ot-triage", &["ot-domain", "ot-git"]),
+    ("ot-triage", &["ot-platform", "ot-domain", "ot-git"]),
     // The OAuth client otd signs in to MCP servers with (plan c95247a4): HTTP, no internal deps.
     ("ot-oauth", &[]),
     // Waking the Mac for an automation run and keeping it awake mid-run (plan 9be2c046): a leaf; the
     // only crate with IOKit FFI.
-    ("ot-power", &[]),
+    ("ot-power", &["ot-platform"]),
     // macOS privacy permissions: Screen Recording for otd and the app (plan 01a272da), Accessibility for
     // the app (plan 01a2bf4e). A leaf with the CoreGraphics and accessibility FFI.
     ("ot-permissions", &[]),
-    // A daemon-hosted PTY terminal with bounded scrollback (plan 69db36ec): a leaf; the caller builds
-    // the environment, so it reads no config.
-    ("ot-terminal", &[]),
+    // A daemon-hosted PTY terminal with bounded scrollback (plan 69db36ec): the caller builds the
+    // environment, so it reads no config. `ot-platform` ends its processes and names its shell.
+    ("ot-terminal", &["ot-platform"]),
     // SSH hosts (plan 01a2a1cb, R9): the system `ssh` with the user's config, a ControlMaster per
     // host, a managed otd runtime and a loopback forward to it. A leaf: it runs `ssh` and nothing
     // of OpenThrottle's; the caller shows the first sign-in in an ot-terminal terminal.
-    ("ot-ssh", &[]),
+    ("ot-ssh", &["ot-platform"]),
     // The relay's wire format and a splice's caps (plan 01a2a1cb, R2): framing and bookkeeping, no IO and
     // no crypto. The Worker, otd and the tests share it, so it uses no workspace crate.
     ("ot-relay-wire", &[]),
@@ -76,14 +79,14 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
     ("ot-webhook", &["ot-domain"]),
     // The dedicated browser profile (plan 01a25310): finds an installed Chromium-family browser and owns
     // the one process per profile folder. A leaf; it never reads the profile's cookies or tokens.
-    ("ot-browser", &[]),
+    ("ot-browser", &["ot-platform"]),
     // A one-time import of sign-ins (plan 01a27bad): reads the cookies of the user's own browsers,
     // only when asked and only for the sites asked for. A leaf; it never reads OT's own profiles.
-    ("ot-cookie-import", &[]),
+    ("ot-cookie-import", &["ot-platform"]),
     // iOS Simulators, Android emulators and phones (plan 01a2a1bd): drives `simctl`, `emulator` and `adb`.
     // Every client reaches devices through `otd`. `ot-ssh` runs the tools of another machine.
-    ("ot-devices", &["ot-ssh"]),
-    ("ot-api", &["ot-domain"]),
+    ("ot-devices", &["ot-platform", "ot-ssh"]),
+    ("ot-api", &["ot-platform", "ot-domain"]),
     // Host readings (plan 01a2a1c2): memory, CPU, load and disks on `sysinfo`; uses ot-api's types.
     ("ot-host", &["ot-api"]),
     // The updater (plan 01a2a1c2): reads a track's release feed, verifies and downloads an update. No
@@ -100,18 +103,22 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
     ),
     // Past sessions of the user's agents as chats (plan 01a29eb2): one reader per agent behind a
     // trait, one shared writer. Read-only on the agents' files; `service` uses it.
-    ("ot-session-import", &["ot-store", "ot-git"]),
+    ("ot-session-import", &["ot-platform", "ot-store", "ot-git"]),
     // `ot-automation` for the allowed-command rules a driver's widened native form must pass too
     // (plan 01a2804e).
     // `ot-guard` for each driver's form of the guard's rules (plan 01a28f12).
-    ("ot-agents", &["ot-api", "ot-automation", "ot-guard"]),
+    (
+        "ot-agents",
+        &["ot-platform", "ot-api", "ot-automation", "ot-guard"],
+    ),
     // A folder's paths for `@` mentions: walked with .gitignore, fuzzy-matched, kept live by a watcher.
-    ("ot-file-index", &["ot-api"]),
+    ("ot-file-index", &["ot-platform", "ot-api"]),
     // Background text generation (plan 01a23a7f): titles, branch names, commit and PR text.
     ("ot-textgen", &["ot-agents", "ot-git", "ot-oauth"]),
     (
         "ot-loop",
         &[
+            "ot-platform",
             "ot-store",
             "ot-jobs",
             "ot-search",
@@ -128,6 +135,7 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
     (
         "ot-chat",
         &[
+            "ot-platform",
             // Scaling an image down before a driver gets it (plan 01a29437).
             "ot-file-drop",
             "ot-store",
@@ -140,12 +148,16 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
     ),
     // Issue trackers (plan 01a2344c): the forges' issues through ot-loop's forge registry and CLIs,
     // and Linear and Jira Cloud over HTTP.
-    ("ot-issues", &["ot-loop"]),
+    ("ot-issues", &["ot-platform", "ot-loop"]),
     // Agent usage from local transcripts (plan ed3dae8b): a sibling of ot-loop and ot-chat.
-    ("ot-usage", &["ot-store", "ot-jobs", "ot-agents"]),
+    (
+        "ot-usage",
+        &["ot-platform", "ot-store", "ot-jobs", "ot-agents"],
+    ),
     (
         "ot-service",
         &[
+            "ot-platform",
             "ot-loop",
             "ot-chat",
             "ot-usage",
@@ -175,12 +187,13 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
             "ot-client",
         ],
     ),
-    ("otd", &["ot-service"]),
+    ("otd", &["ot-platform", "ot-service"]),
     // `ot-ssh` for the `ssh` route kind: the connector opens the host's forward (plan 01a2a1cb, R9).
-    ("ot-client", &["ot-api", "ot-ssh"]),
+    ("ot-client", &["ot-platform", "ot-api", "ot-ssh"]),
     (
         "ot-app-core",
         &[
+            "ot-platform",
             "ot-client",
             "ot-commander",
             "ot-markdown",
@@ -210,17 +223,24 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
     // It reads and asks for the app's own permissions through ot-permissions.
     ("ot-snap-shot", &["ot-app-core", "ot-permissions"]),
     // ot-permissions: the app runs itself to read a permission, as otd does.
-    ("ot-app", &["ot-ui", "ot-snap-shot", "ot-permissions"]),
+    (
+        "ot-app",
+        &["ot-platform", "ot-ui", "ot-snap-shot", "ot-permissions"],
+    ),
     ("ot-ffi", &["ot-app-core", "ot-client", "ot-design-tokens"]),
     // Runs over the built ot-ffi library, and links none of it.
     ("ot-ffi-bindgen", &[]),
     // `ot-mcp --browser` drives the browser over DevTools (plan 01a25310): the `cdp` client of ot-browser.
     // `check_visual` renders a visual in app-core's sandbox document, as the apps show it (plan 01a2344c).
-    ("ot-mcp", &["ot-client", "ot-browser", "ot-app-core"]),
+    (
+        "ot-mcp",
+        &["ot-platform", "ot-client", "ot-browser", "ot-app-core"],
+    ),
     // `ot doctor` names the same Screen Recording fix as the loop's refusal (plan 01a26879).
     (
         "ot",
         &[
+            "ot-platform",
             "ot-client",
             "ot-import",
             "ot-session-import",
@@ -231,7 +251,10 @@ pub(crate) const LAYERS: &[(&str, &[&str])] = &[
             "ot-triage",
         ],
     ),
-    ("xtask", &["ot-design-tokens", "xtask-commit-lint"]),
+    (
+        "xtask",
+        &["ot-platform", "ot-design-tokens", "xtask-commit-lint"],
+    ),
     // The commit message lint: std alone, so the commit-msg hook builds it in about a second.
     ("xtask-commit-lint", &[]),
 ];

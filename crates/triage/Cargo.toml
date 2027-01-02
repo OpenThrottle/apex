@@ -13,6 +13,7 @@ workspace = true
 [dependencies]
 ot-domain.workspace = true
 ot-git.workspace = true
+ot-platform.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 

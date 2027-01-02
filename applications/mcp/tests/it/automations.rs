@@ -191,7 +191,7 @@ async fn register(
 #[tokio::test]
 async fn the_automations_toolset_is_on_by_default_and_can_be_turned_off() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
-    let root = dir.path().canonicalize()?;
+    let root = ot_platform::files::canonicalize(dir.path())?;
     let daemon = Daemon::start(&root).await?;
 
     let default = connect(&daemon.socket, &root, None).await?;
@@ -236,7 +236,7 @@ async fn the_automations_toolset_is_on_by_default_and_can_be_turned_off() -> any
 async fn an_agent_automation_waits_for_the_user_and_the_agent_cannot_approve() -> anyhow::Result<()>
 {
     let dir = tempfile::tempdir()?;
-    let root = dir.path().canonicalize()?;
+    let root = ot_platform::files::canonicalize(dir.path())?;
     let daemon = Daemon::start(&root).await?;
     let work = root.join("work");
     std::fs::create_dir_all(&work)?;
@@ -385,7 +385,7 @@ async fn an_agent_automation_waits_for_the_user_and_the_agent_cannot_approve() -
 #[tokio::test]
 async fn an_agent_proposes_a_command_that_waits_for_the_user() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
-    let root = dir.path().canonicalize()?;
+    let root = ot_platform::files::canonicalize(dir.path())?;
     let daemon = Daemon::start(&root).await?;
     let work = root.join("work");
     std::fs::create_dir_all(&work)?;

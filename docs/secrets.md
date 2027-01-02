@@ -101,7 +101,7 @@ Settings › Secrets lists every credential that uses a reference and says why t
 | **Service account** | No | A computer you are not at. It can read only the vaults you gave it |
 | **Connect server** | No | The same, with your own 1Password Connect server. Its address must be `https://`; `http://` works only for the same computer or a private IP address |
 
-On a Mac, the token you enter is kept in the Keychain. These settings can be changed only on the computer OpenThrottle runs on,
+The token you enter is kept in the Keychain on a Mac and in Credential Manager on Windows. These settings can be changed only on the computer OpenThrottle runs on,
 not from a paired phone or by an agent.
 
 ### On a remote host

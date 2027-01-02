@@ -146,6 +146,7 @@ pub mod automation_item_picker;
 pub mod automation_runs;
 pub mod automation_worktrees;
 pub mod automations;
+pub mod host_os;
 pub mod issue_settings;
 pub mod issues;
 pub mod issues_prefs;

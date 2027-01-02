@@ -76,7 +76,8 @@ pub enum TerminalState {
 /// What a terminal runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Launch {
-    /// A command line, run as `<shell> -l -c <command>` (a project action).
+    /// A command line, run as `<shell> -l -c <command>` (a project action). The shell is one that
+    /// takes it: on Windows Git's `sh` ([`ot_platform::shell`]) when the spec names none.
     Command(String),
     /// The shell itself, started with [`TerminalSpec::shell_args`] (`-l -i` by default).
     Shell,
@@ -94,7 +95,7 @@ pub struct TerminalSpec {
     /// A variable added to `env` that holds the terminal's own id, which only exists once it starts.
     pub id_env: Option<String>,
     /// The shell to use. `None` means `$SHELL` (from `env`, then this process), then `/bin/zsh`,
-    /// then `/bin/sh`.
+    /// then `/bin/sh`; on Windows see [`crate::interactive_shell`].
     pub shell: Option<PathBuf>,
     /// The arguments [`Launch::Shell`] starts the shell with; a command ignores them.
     pub shell_args: Vec<String>,
@@ -126,7 +127,7 @@ impl TerminalSpec {
             env: BTreeMap::new(),
             id_env: None,
             shell: None,
-            shell_args: vec!["-l".to_owned(), "-i".to_owned()],
+            shell_args: crate::default_shell_args(None),
             size: None,
             limits: Limits::default(),
             stop_grace: Duration::from_secs(3),
@@ -138,6 +139,9 @@ impl TerminalSpec {
     pub fn resolve_shell(&self) -> PathBuf {
         if let Some(shell) = &self.shell {
             return shell.clone();
+        }
+        if cfg!(windows) {
+            return crate::interactive_shell();
         }
         let from_env = self
             .env
@@ -220,14 +224,22 @@ struct Inner {
     started_at: SystemTime,
     stop_grace: Duration,
     pid: Option<u32>,
+    /// All it started, to end with it.
+    #[cfg(windows)]
+    tree: Option<ot_platform::process::Tree>,
+    /// It was stopped, which Windows does not tell apart from an exit with status 1.
+    #[cfg(windows)]
+    stopped: std::sync::atomic::AtomicBool,
     output: Mutex<Output>,
-    master: Mutex<Box<dyn MasterPty + Send>>,
+    /// `None` once the process ended on Windows, where the console keeps its output open until then.
+    master: Mutex<Option<Box<dyn MasterPty + Send>>>,
     writer: Mutex<Box<dyn Write + Send>>,
     exit: watch::Sender<Option<Finished>>,
     /// Pinged on every chunk of input and output: the cue to look at [`Terminal::is_busy`] again.
     activity: Notify,
     /// The name of the last foreground group leader looked up, so a steady program costs no
     /// lookup per read.
+    #[cfg(not(windows))]
     program: Mutex<Option<(i32, Option<String>)>>,
     /// The local URLs found so far ([`Terminal::local_urls`]), oldest first.
     urls: Mutex<Vec<String>>,
@@ -275,6 +287,7 @@ fn io_err(e: impl fmt::Display) -> TerminalError {
 }
 
 /// The name of process `pid` (`vim`, not `/usr/bin/vim`), or `None` when it is gone or unreadable.
+#[cfg(not(windows))]
 fn process_name(pid: i32) -> Option<String> {
     #[cfg(target_os = "linux")]
     let raw = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
@@ -333,11 +346,24 @@ impl Terminal {
             })
             .map_err(|e| spawn_err(&e))?;
 
-        let shell = spec.resolve_shell();
+        let shell = match &spec.launch {
+            Launch::Command(_) if cfg!(windows) && spec.shell.is_none() => {
+                let path = spec.env.get("PATH").map(std::ffi::OsStr::new);
+                ot_platform::shell::sh(path).map_err(|e| spawn_err(&e))?
+            }
+            _ => spec.resolve_shell(),
+        };
         let mut cmd = CommandBuilder::new(&shell);
         let (command, interactive) = match &spec.launch {
             Launch::Command(command) => {
-                cmd.args(["-l", "-c", command.as_str()]);
+                cmd.args(["-l", "-c"]);
+                if cfg!(windows) {
+                    // Only what has a space in it is put in quotes, and Git's shell expands a `*`
+                    // outside them ([`ot_platform::shell::script_arg`]).
+                    cmd.arg(format!(" {command}"));
+                } else {
+                    cmd.arg(command);
+                }
                 (command.clone(), false)
             }
             Launch::Shell => {
@@ -358,6 +384,16 @@ impl Terminal {
         // The slave must close in this process, or the reader never sees EOF.
         drop(pair.slave);
 
+        #[cfg(windows)]
+        let tree = child
+            .process_id()
+            .map(ot_platform::process::Tree::adopt_running)
+            .transpose()
+            .map_err(|e| {
+                let _ = child.kill();
+                spawn_err(&e)
+            })?;
+
         let mut reader = pair.master.try_clone_reader().map_err(|e| spawn_err(&e))?;
         let writer = pair.master.take_writer().map_err(|e| spawn_err(&e))?;
 
@@ -372,16 +408,21 @@ impl Terminal {
             started_at: SystemTime::now(),
             stop_grace: spec.stop_grace,
             pid: child.process_id(),
+            #[cfg(windows)]
+            tree,
+            #[cfg(windows)]
+            stopped: std::sync::atomic::AtomicBool::new(false),
             output: Mutex::new(Output {
                 screen: Screen::new(rows, cols, spec.limits.max_lines),
                 scrollback: Scrollback::new(spec.limits),
                 live: Some(live),
                 cleared: watch::channel(0).0,
             }),
-            master: Mutex::new(pair.master),
+            master: Mutex::new(Some(pair.master)),
             writer: Mutex::new(writer),
             exit,
             activity: Notify::new(),
+            #[cfg(not(windows))]
             program: Mutex::new(None),
             urls: Mutex::new(Vec::new()),
         });
@@ -391,6 +432,8 @@ impl Terminal {
         let reading = Arc::clone(&inner);
         tokio::task::spawn_blocking(move || {
             let mut buf = [0u8; 8192];
+            #[cfg(windows)]
+            let mut question = crate::windows::CursorQuestion::default();
             // EOF, or EIO once the child is gone: either way the output is over.
             while let Ok(n) = reader.read(&mut buf) {
                 if n == 0 {
@@ -398,7 +441,18 @@ impl Terminal {
                 }
                 // Plan a80e5bd0: where the time goes between a keystroke and its echo.
                 tracing::debug!(target: "ot_timing", hop = "pty.read", bytes = n);
-                let chunk: Arc<[u8]> = Arc::from(&buf[..n]);
+                let printed = &buf[..n];
+                #[cfg(windows)]
+                let printed = &*question.answer(printed, || {
+                    let mut writer = lock(&reading.writer);
+                    writer
+                        .write_all(crate::windows::CURSOR_AT_HOME)
+                        .and_then(|()| writer.flush())
+                });
+                if printed.is_empty() {
+                    continue;
+                }
+                let chunk: Arc<[u8]> = Arc::from(printed);
                 reading.activity.notify_one();
                 let mut out = lock(&reading.output);
                 out.screen.feed(&chunk);
@@ -423,6 +477,15 @@ impl Terminal {
                     ExitStatus::Code(-1)
                 }
             };
+            #[cfg(windows)]
+            let status = if waiting.stopped.load(Ordering::SeqCst) {
+                ExitStatus::Signal("Terminated".to_owned())
+            } else {
+                status
+            };
+            // A Windows console ends its output only when it is closed, once all of it was read.
+            #[cfg(windows)]
+            drop(lock(&waiting.master).take());
             // Let the reader take the last output before the exit is announced. A grandchild
             // holding the PTY open must not hold the exit back, so this is bounded.
             let _ = drained_rx.recv_timeout(DRAIN_WAIT);
@@ -496,14 +559,24 @@ impl Terminal {
         if !self.inner.interactive {
             return true;
         }
-        let Some(shell) = self.inner.pid.and_then(|p| i32::try_from(p).ok()) else {
-            return false;
-        };
-        // The shell is a session leader (portable-pty calls setsid), so its pid is its group id.
         // No answer (the PTY is closing) reads as idle.
-        lock(&self.inner.master)
-            .process_group_leader()
-            .is_some_and(|foreground| foreground != shell)
+        #[cfg(windows)]
+        return matches!(self.foreground(), Foreground::Job { .. });
+        #[cfg(not(windows))]
+        {
+            let Some(shell) = self.inner.pid.and_then(|p| i32::try_from(p).ok()) else {
+                return false;
+            };
+            // The shell is a session leader (portable-pty calls setsid), so its pid is its group id.
+            self.foreground_leader()
+                .is_some_and(|foreground| foreground != shell)
+        }
+    }
+
+    /// The process group in the PTY's foreground. `None` when the PTY gives no answer.
+    #[cfg(unix)]
+    fn foreground_leader(&self) -> Option<i32> {
+        lock(&self.inner.master).as_ref()?.process_group_leader()
     }
 
     /// The title the program set with OSC 0 or 2 (a shell's prompt, vim, ssh); `None` when it set
@@ -532,6 +605,26 @@ impl Terminal {
     /// leader (portable-pty calls setsid), so its pid is its group id. A job is named by its group
     /// leader's executable name. [`Foreground::Unknown`] once the terminal exited, when it has no pid,
     /// or when the PTY gives no answer.
+    ///
+    /// A Windows console has no foreground group. There the job is a program the shell started that
+    /// still runs, in the background too.
+    #[cfg(windows)]
+    #[must_use]
+    pub fn foreground(&self) -> Foreground {
+        match (&self.inner.tree, self.inner.pid) {
+            (Some(tree), Some(shell)) if self.is_running() => {
+                crate::windows::foreground(shell, tree.members())
+            }
+            _ => Foreground::Unknown,
+        }
+    }
+
+    /// Who holds the PTY's foreground: the shell itself, or a job it started. The foreground process
+    /// group (`tcgetpgrp` on the master) is compared with the shell's pid; the shell is a session
+    /// leader (portable-pty calls setsid), so its pid is its group id. A job is named by its group
+    /// leader's executable name. [`Foreground::Unknown`] once the terminal exited, when it has no pid,
+    /// or when the PTY gives no answer.
+    #[cfg(not(windows))]
     #[must_use]
     pub fn foreground(&self) -> Foreground {
         if !self.is_running() {
@@ -540,7 +633,7 @@ impl Terminal {
         let Some(shell) = self.inner.pid.and_then(|p| i32::try_from(p).ok()) else {
             return Foreground::Unknown;
         };
-        let Some(leader) = lock(&self.inner.master).process_group_leader() else {
+        let Some(leader) = self.foreground_leader() else {
             return Foreground::Unknown;
         };
         if leader == shell {
@@ -662,6 +755,8 @@ impl Terminal {
     /// [`TerminalError::Io`] if the PTY refuses; the parsed screen keeps its size then.
     pub fn resize(&self, rows: u16, cols: u16) -> Result<(), TerminalError> {
         lock(&self.inner.master)
+            .as_ref()
+            .ok_or(TerminalError::Exited)?
             .resize(PtySize {
                 rows,
                 cols,
@@ -731,7 +826,8 @@ impl Terminal {
 
     /// Stops the process group: SIGTERM (SIGHUP for an interactive shell, which ignores SIGTERM,
     /// as closing a terminal window does), then SIGKILL after the grace period. Returns how it
-    /// exited. A terminal that already exited just returns its status.
+    /// exited. A terminal that already exited just returns its status. Windows has no such signals:
+    /// there everything it started is ended at once.
     pub async fn stop(&self) -> ExitStatus {
         if self.is_running() {
             self.signal(self.stop_signal());
@@ -787,8 +883,13 @@ impl Terminal {
         let _ = killpg(Pid::from_raw(pid), signal);
     }
 
-    #[cfg(not(unix))]
-    fn signal(&self, _sig: Sig) {}
+    #[cfg(windows)]
+    fn signal(&self, _: Sig) {
+        if let Some(tree) = &self.inner.tree {
+            self.inner.stopped.store(true, Ordering::SeqCst);
+            tree.kill();
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -807,7 +908,7 @@ mod tests {
 
     fn spec(command: &str) -> TerminalSpec {
         let mut spec = TerminalSpec::new(command, std::env::temp_dir());
-        spec.shell = Some("/bin/sh".into());
+        spec.shell = Some(ot_platform::shell::sh_here());
         spec.env = spec_env();
         spec.size = Some((5, 20));
         spec
@@ -815,13 +916,16 @@ mod tests {
 
     /// A login shell reads the profile; a home with none keeps its output off the screen.
     fn spec_env() -> BTreeMap<String, String> {
-        BTreeMap::from([
-            ("PATH".to_string(), "/usr/bin:/bin".to_string()),
-            (
-                "HOME".to_string(),
-                std::env::temp_dir().to_string_lossy().into_owned(),
-            ),
-        ])
+        let home = std::env::temp_dir().to_string_lossy().into_owned();
+        let mut env = BTreeMap::from([("HOME".to_owned(), home)]);
+        if cfg!(windows) {
+            for name in ["PATH", "SystemRoot", "TEMP"] {
+                env.extend(std::env::var(name).map(|value| (name.to_owned(), value)));
+            }
+        } else {
+            env.insert("PATH".to_owned(), "/usr/bin:/bin".to_owned());
+        }
+        env
     }
 
     fn row(t: &Terminal, line: i32) -> String {
@@ -949,7 +1053,8 @@ mod tests {
 
     fn shell_spec() -> TerminalSpec {
         let mut spec = TerminalSpec::interactive(std::env::temp_dir());
-        spec.shell = Some("/bin/sh".into());
+        spec.shell_args = vec!["-l".to_owned(), "-i".to_owned()];
+        spec.shell = Some(ot_platform::shell::sh_here());
         spec.env = spec_env();
         spec.size = Some((5, 40));
         spec

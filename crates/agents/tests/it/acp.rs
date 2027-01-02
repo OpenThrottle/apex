@@ -83,7 +83,7 @@ impl AgentDriver for StubAcp {
 
     fn command(&self, request: &RunRequest) -> Result<CommandSpec, String> {
         Ok(CommandSpec {
-            program: "/bin/sh".into(),
+            program: ot_platform::shell::sh_here().into(),
             args: vec!["-c".into(), STUB.into(), "stub".into(), self.then.into()],
             cwd: request.cwd.clone(),
             env: Vec::new(),
@@ -171,7 +171,7 @@ async fn drive(
 #[tokio::test]
 async fn a_prompting_run_asks_the_app_and_its_answer_reaches_the_agent() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
-    let cwd = dir.path().canonicalize()?;
+    let cwd = ot_platform::files::canonicalize(dir.path())?;
     let driver = StubAcp { then: "cat" };
     let request = request(&cwd, true);
     let allow = PermissionDecision::Allow { input: json!({}) };

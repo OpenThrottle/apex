@@ -3,7 +3,6 @@
 //! On macOS the app registers `otd` as a login item instead; this is the same daemon, started
 //! from a shell. `otd` has a single-instance lock on its data folder, so starting is idempotent.
 
-use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -11,6 +10,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, bail};
 use clap::{Args as ClapArgs, Subcommand};
 use ot_client::{Client, DaemonInfo, OtApiClient};
+use ot_platform::process::spawn_detached;
 
 /// How long `start` waits for the daemon's socket to answer, and `stop` for it to go away.
 const WAIT: Duration = Duration::from_secs(30);
@@ -38,7 +38,7 @@ pub(crate) fn call_timeout_or(default: Duration) -> Duration {
 #[derive(Debug, ClapArgs)]
 pub(crate) struct Where {
     /// The daemon's Unix socket. Default: `otd.sock` beside `--db`, else in
-    /// `~/.openthrottle/apex`.
+    /// `~/.openthrottle/apex`. On Windows the path names a pipe, and there is no such file.
     #[arg(long, env = "OTD_SOCKET", global = true)]
     pub(crate) socket: Option<PathBuf>,
     /// The daemon's SQLite file; its folder is the data folder (ADR-13).
@@ -57,9 +57,7 @@ impl Where {
                 .filter(|dir| !dir.as_os_str().is_empty())
                 .unwrap_or(Path::new("."))
                 .to_owned(),
-            None => ot_client::domain::data_dir(Path::new(
-                &std::env::var_os("HOME").context("HOME is not set")?,
-            )),
+            None => ot_client::domain::data_dir(&crate::home()?),
         };
         let socket = dir.join("otd.sock");
         Ok(std::path::absolute(&socket).unwrap_or(socket))
@@ -139,7 +137,7 @@ pub(crate) fn find_otd(explicit: Option<PathBuf>) -> PathBuf {
     explicit
         .or_else(|| {
             let exe = std::env::current_exe()
-                .and_then(std::fs::canonicalize)
+                .and_then(ot_platform::files::canonicalize)
                 .ok()?;
             beside(&exe, "otd")
         })
@@ -151,7 +149,7 @@ pub(crate) fn find_otd(explicit: Option<PathBuf>) -> PathBuf {
 /// into, not one next to the link (plan 9120e913, D8).
 fn beside(exe: &Path, name: &str) -> Option<PathBuf> {
     exe.parent()
-        .map(|dir| dir.join(name))
+        .map(|dir| dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX)))
         .filter(|sibling| sibling.is_file())
 }
 
@@ -167,14 +165,13 @@ async fn start(at: &Where, otd: Option<PathBuf>, otd_args: &[String]) -> anyhow:
         command.arg("--db").arg(db);
     }
     command.arg("--socket").arg(&socket).args(otd_args);
-    // Detached: its own process group (so a Ctrl-C or hangup at this terminal does not reach
-    // it), no stdio. It logs to its log folder.
-    let mut child = command
-        .process_group(0)
+    // Detached (so a Ctrl-C or hangup at this terminal does not reach it), no stdio. It logs to
+    // its log folder.
+    command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
+        .stderr(Stdio::null());
+    let mut child = spawn_detached(&mut command)
         .with_context(|| format!("starting {}; pass --otd <path>", otd.display()))?;
 
     let started = Instant::now();
@@ -223,6 +220,7 @@ pub(crate) async fn stop_quietly(socket: &Path) -> anyhow::Result<Option<u32>> {
     let Some(info) = probe(socket).await else {
         return Ok(None);
     };
+    let process = crate::os::Watched::new(info.pid);
     let client = connect(socket).await?;
     client
         .system_shutdown()
@@ -230,10 +228,14 @@ pub(crate) async fn stop_quietly(socket: &Path) -> anyhow::Result<Option<u32>> {
         .context("asking the daemon to shut down")?;
     drop(client);
     let started = Instant::now();
-    while probe(socket).await.is_some() || socket.exists() {
+    // The socket stops answering before otd has put everything away, and a pipe leaves no file.
+    while probe(socket).await.is_some()
+        || socket.exists()
+        || process.as_ref().is_some_and(|otd| otd.is_running())
+    {
         if started.elapsed() > WAIT {
             bail!(
-                "otd pid={} was asked to stop but is still answering after {}s",
+                "otd pid={} was asked to stop but has not after {}s",
                 info.pid,
                 WAIT.as_secs()
             );
@@ -255,14 +257,14 @@ async fn status(at: &Where) -> anyhow::Result<()> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
     #[test]
     fn a_symlinked_ot_finds_the_otd_beside_its_target() {
         let tmp = tempfile::tempdir().expect("tempdir");
-        let root = std::fs::canonicalize(tmp.path()).expect("canonical");
+        let root = ot_platform::files::canonicalize(tmp.path()).expect("canonical");
         let macos = root.join("OpenThrottle.app/Contents/MacOS");
         let bin = root.join("bin");
         std::fs::create_dir_all(&macos).expect("macos");
@@ -274,7 +276,7 @@ mod tests {
         std::os::unix::fs::symlink(macos.join("ot"), &link).expect("symlink");
         // Without canonicalizing there is no `otd` beside the link.
         assert_eq!(beside(&link, "otd"), None);
-        let resolved = std::fs::canonicalize(&link).expect("canonical link");
+        let resolved = ot_platform::files::canonicalize(&link).expect("canonical link");
         assert_eq!(beside(&resolved, "otd"), Some(macos.join("otd")));
     }
 }

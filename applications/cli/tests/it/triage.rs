@@ -1,7 +1,6 @@
 //! `ot triage --agent` (plan 01a2c5bb) with stand-in agents and no otd: the real `ot` becomes the
 //! agent's CLI, in a folder with the report, the playbook and the source.
 
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 use std::time::Duration;
@@ -54,7 +53,7 @@ impl Rig {
                     rig.path("seen").display()
                 ),
             )?;
-            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755))?;
+            ot_platform::files::set_mode(&file, 0o755)?;
         }
         Ok(rig)
     }

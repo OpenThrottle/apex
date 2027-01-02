@@ -681,7 +681,7 @@ impl Forge for BitbucketForge {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use std::sync::Mutex;
 
@@ -817,7 +817,14 @@ mod tests {
         )
         .with_base_url(&mock.url)
         // A `git push` that always succeeds: no remote is needed.
-        .with_git("true")
+        .with_git(if cfg!(windows) {
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../tests/support/succeeds.sh"
+            )
+        } else {
+            "true"
+        })
     }
 
     fn request(draft: bool) -> PullRequestRequest {

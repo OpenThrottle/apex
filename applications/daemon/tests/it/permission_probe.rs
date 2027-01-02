@@ -12,7 +12,7 @@ async fn the_status_probe_answers_without_starting_otd() -> anyhow::Result<()> {
     let mut otd = Command::new(env!("CARGO_BIN_EXE_otd"));
     otd.arg(ot_permissions::PROBE_ARG)
         // Everything otd would make goes in here, so an empty folder means it made nothing.
-        .env("HOME", home.path())
+        .env(ot_platform::HOME_VAR, home.path())
         .env("OTD_DB", home.path().join("data/otd.db"))
         .env("OTD_SOCKET", home.path().join("otd.sock"))
         .env("OTD_SIGN_IN", "off")

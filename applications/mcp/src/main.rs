@@ -100,7 +100,8 @@ async fn serve(args: Args) -> anyhow::Result<()> {
         .init();
     let socket = match args.socket {
         Some(socket) => socket,
-        None => PathBuf::from(std::env::var_os("HOME").context("HOME is not set")?)
+        None => ot_platform::home_dir()
+            .with_context(|| format!("{} is not set", ot_platform::HOME_VAR))?
             .join(".openthrottle/apex/otd.sock"),
     };
     if args.browser {

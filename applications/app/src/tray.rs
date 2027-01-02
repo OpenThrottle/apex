@@ -12,12 +12,12 @@
 //! registering the login item failed, what needs you (only while something does; it opens Threads,
 //! whose panel answers it), New Thread, New Repository ▸ Add Folder… / Clone… / New
 //! Project…, New Automation…, Open Login Items Settings… (only while the login item waits for
-//! approval), Claude Code not found (only while the bundled `ot doctor` says the daemon cannot find
-//! it: `claude_code`), Open OpenThrottle, Restart Daemon (only in the packaged macOS app, which runs the
-//! daemon as its login item: `daemon_agent`), Quit OpenThrottle. Every quick action brings the window
+//! approval; on Windows Open Startup Apps Settings…, while the user has it turned off there), Claude Code not found (only while the bundled `ot doctor` says the daemon cannot find
+//! it: `claude_code`), Open OpenThrottle, Restart Daemon (only in the packaged macOS and Windows apps, which
+//! run the daemon: `daemon_agent`), Quit OpenThrottle. Every quick action brings the window
 //! forward first, so its result is on screen. The ones that change something (New Repository, New
 //! Automation) are disabled while the daemon is offline, as the same buttons in the window are.
-//! With no agent (`cargo run`, `dx serve`, Windows, Linux) the health line is the connection's alone.
+//! With no agent (`cargo run`, `dx serve`, Linux) the health line is the connection's alone.
 //!
 //! Clicks: the app menu and the status item's menu share muda's one global event handler, and the
 //! first to set it wins. Dioxus sets the app menu's first, so today a status item click arrives as a
@@ -36,7 +36,7 @@ use dioxus::desktop::trayicon::{Icon, TrayIcon, TrayIconBuilder};
 use dioxus::prelude::*;
 use ot_ui::{AddAction, AddRepositoryInput, ConnectionState, Intent, SettingsPage, Tab};
 
-use crate::daemon_health::{AgentState, ClaudeCode, Health, registration_error};
+use crate::daemon_health::{AgentState, ClaudeCode, Health, Registration, registration_error};
 
 const NEW_THREAD: &str = "ot-tray-new-thread";
 const ADD_FOLDER: &str = "ot-tray-add-folder";
@@ -45,6 +45,11 @@ const NEW_PROJECT: &str = "ot-tray-new-project";
 const NEW_AUTOMATION: &str = "ot-tray-new-automation";
 const OPEN: &str = "ot-tray-open";
 const LOGIN_ITEMS: &str = "ot-tray-login-items";
+const LOGIN_ITEMS_LABEL: &str = if cfg!(windows) {
+    "Open Startup Apps Settings…"
+} else {
+    "Open Login Items Settings…"
+};
 const RESTART: &str = "ot-tray-restart-daemon";
 const CLAUDE_CODE: &str = "ot-tray-claude-code";
 const UPDATE: &str = "ot-tray-update";
@@ -123,7 +128,8 @@ impl StatusItem {
         self.new_automation.set_enabled(connection.online);
         let want = Shown {
             error: error.is_some(),
-            login_items: health == Health::NeedsApproval,
+            login_items: health == Health::NeedsApproval
+                || registration == Some(&Registration::TurnedOff),
             claude_code: matches!(claude, ClaudeCode::Missing { .. }),
             update: connection.update_available.is_some(),
             needs_you: connection.needs_you.is_some(),
@@ -241,7 +247,7 @@ fn icon(app_icon: &[u8]) -> Result<(Icon, bool), BuildError> {
 fn build(app_icon: &[u8], restart: bool) -> Result<StatusItem, BuildError> {
     let health = MenuItem::new(Health::Connecting.label(), false, None);
     let error = MenuItem::new("", false, None);
-    let login_items = item(LOGIN_ITEMS, "Open Login Items Settings…", None);
+    let login_items = item(LOGIN_ITEMS, LOGIN_ITEMS_LABEL, None);
     let claude_code = item(CLAUDE_CODE, "Claude Code not found", None);
     let update = item(UPDATE, "Update available", None);
     let needs_you = item(NEEDS_YOU, "", None);
@@ -341,10 +347,10 @@ fn intents_for(id: &str) -> Option<Vec<Intent>> {
 fn handle(event: &MenuEvent) {
     let id = event.id().as_ref();
     // The daemon's entries happen outside the window, so they leave it where it is.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     match id {
         RESTART => return crate::daemon_agent::restart(),
-        LOGIN_ITEMS => return crate::daemon_agent::open_login_items(),
+        LOGIN_ITEMS => return crate::daemon_agent::open_login_settings(),
         _ => {}
     }
     if let Some(intents) = intents_for(id) {
@@ -357,7 +363,7 @@ fn handle(event: &MenuEvent) {
 
 /// The daemon agent's state as it changes, or `None` for good without an agent.
 fn use_agent_state() -> Signal<Option<AgentState>> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     {
         let handle = crate::daemon_agent::handle();
         let mut state = use_signal(|| handle.map(|handle| handle.state().borrow().clone()));
@@ -374,14 +380,14 @@ fn use_agent_state() -> Signal<Option<AgentState>> {
         });
         state
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", windows)))]
     use_signal(|| None)
 }
 
 /// What the bundled `ot doctor` says about Claude Code, looked up again each time the daemon comes
 /// online (which a restart or a PATH change causes). Stays `Unknown` without a bundled `ot`.
 fn use_claude_code(connection: Signal<ConnectionState>) -> Signal<ClaudeCode> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     {
         let ot = use_hook(crate::claude_code::bundled_ot);
         let mut claude = use_signal(ClaudeCode::default);
@@ -416,7 +422,7 @@ fn use_claude_code(connection: Signal<ConnectionState>) -> Signal<ClaudeCode> {
         });
         claude
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         let _ = connection;
         use_signal(ClaudeCode::default)
@@ -425,7 +431,7 @@ fn use_claude_code(connection: Signal<ConnectionState>) -> Signal<ClaudeCode> {
 
 /// The click on Claude Code not found: why, from the PATH source, then the fix, with Restart
 /// Daemon. Over the window, brought forward first, as the SwiftUI app's alert activated the app.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 fn explain_claude_code(claude: &ClaudeCode) {
     let ClaudeCode::Missing { source } = claude else {
         return;
@@ -453,9 +459,9 @@ fn explain_claude_code(claude: &ClaudeCode) {
 
 /// Whether this app runs the daemon as its login item, and so can restart it.
 fn has_agent() -> bool {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     return crate::daemon_agent::handle().is_some();
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", windows)))]
     false
 }
 
@@ -473,7 +479,7 @@ pub(crate) fn use_status_item(connection: Signal<ConnectionState>, app_icon: &'s
         }
     });
     let on_click = move |event: &MenuEvent| {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         if event.id().as_ref() == CLAUDE_CODE {
             return explain_claude_code(&claude.peek());
         }

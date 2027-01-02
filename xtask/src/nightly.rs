@@ -275,7 +275,7 @@ fn on_path(program: &str) -> bool {
 fn home_dir(var: &str, default: &str) -> Option<PathBuf> {
     env::var_os(var)
         .map(PathBuf::from)
-        .or_else(|| env::var_os("HOME").map(|home| Path::new(&home).join(default)))
+        .or_else(|| ot_platform::home_dir().map(|home| home.join(default)))
 }
 
 /// Sign-in the way ot-agents' account probing reads it, for the CLIs whose login is a file.
@@ -687,7 +687,7 @@ mod tests {
     fn the_log_holds_both_streams_and_the_exit_status_comes_through() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("night.log");
-        let mut command = Command::new("sh");
+        let mut command = Command::new(ot_platform::shell::sh_here());
         command.args(["-c", "echo out; echo err >&2; sh -c 'echo child'; exit 3"]);
         let status = tee(command, File::create(&path).unwrap(), DRAIN_GRACE).unwrap();
         assert_eq!(status.code(), Some(3));
@@ -698,7 +698,7 @@ mod tests {
     fn a_process_left_behind_does_not_hold_the_nightly_open() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("night.log");
-        let mut command = Command::new("sh");
+        let mut command = Command::new(ot_platform::shell::sh_here());
         command.args(["-c", "sleep 30 & echo done"]);
         let started = std::time::Instant::now();
         let grace = Duration::from_millis(500);
@@ -714,6 +714,8 @@ mod tests {
                   map auto home 1000 400 600 40% /System/Volumes/Data\n";
         assert_eq!(available_kib(df), Some(600));
         assert_eq!(available_kib("df: no such file"), None);
+        // Windows has no `df`.
+        #[cfg(unix)]
         assert!(free_space(Path::new("/")).ends_with(" GiB"));
     }
 

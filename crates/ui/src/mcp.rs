@@ -92,14 +92,14 @@ pub fn McpSection(view: McpSettingsView) -> Element {
                     Banner { text: error.clone(), tone: Tone::Danger }
                 }
                 if let Some(notice) = &view.notice {
-                    div { class: "subtitle", role: "status", "{notice}" }
+                    div { class: "subtitle", role: "status", {crate::os_words::words(&notice)} }
                 }
                 if let Some(reason) = &view.disabled_reason && view.loaded {
-                    div { class: "subtitle", "{reason}" }
+                    div { class: "subtitle", {crate::os_words::words(&reason)} }
                 }
                 if let Some(message) = &view.empty_message {
-                    div { class: "subtitle", "{view.intro}" }
-                    div { class: "subtitle", "{message}" }
+                    div { class: "subtitle", {crate::os_words::words(&view.intro)} }
+                    div { class: "subtitle", {crate::os_words::words(&message)} }
                 } else {
                     div { class: "mcp-merge-bar",
                         MergeButton { view: view.merge.clone() }
@@ -164,7 +164,7 @@ fn ServerRow(server: McpServerRowView) -> Element {
                 }
             }
             div { class: "ws-row-control ws-row-actions",
-                span { class: "ws-unit", "{server.status_label}" }
+                span { class: "ws-unit", {crate::os_words::words(&server.status_label)} }
                 Switch {
                     label: format!("{} on for all repositories", server.name),
                     on: server.enabled,
@@ -204,7 +204,7 @@ fn PresetRow(preset: McpPresetView) -> Element {
                     span { class: "ws-row-title", "{preset.name}" }
                     Badges { badges: preset.badges.clone() }
                 }
-                div { class: "ws-row-desc", "{preset.description}" }
+                div { class: "ws-row-desc", {crate::os_words::words(&preset.description)} }
                 if !preset.auth_labels.is_empty() || preset.docs_url.is_some() {
                     div { class: "ws-row-meta",
                         for label in preset.auth_labels.iter() {
@@ -330,7 +330,7 @@ fn ConnectForm(view: McpConnectView) -> Element {
         SettingsSection { title: view.title.clone(),
             div { class: "ws-row mcp-form",
                 div { class: "ws-row-text",
-                    div { class: "ws-row-desc", "{view.description}" }
+                    div { class: "ws-row-desc", {crate::os_words::words(&view.description)} }
                     div { class: "ws-row-meta",
                         for label in view.auth_labels.iter() {
                             span { key: "{label}", "{label}" }
@@ -342,7 +342,7 @@ fn ConnectForm(view: McpConnectView) -> Element {
                         div { class: "ws-row-desc mcp-transport", "Connects to {transport}" }
                     }
                     if let Some(notes) = &view.notes {
-                        div { class: "ws-row-desc", "{notes}" }
+                        div { class: "ws-row-desc", {crate::os_words::words(&notes)} }
                     }
                 }
             }
@@ -353,7 +353,7 @@ fn ConnectForm(view: McpConnectView) -> Element {
                         "Lower-case letters, digits and hyphens. Its tools appear as mcp__name__tool."
                     }
                     if let Some(problem) = &problem {
-                        div { class: "ws-error", role: "alert", "{problem}" }
+                        div { class: "ws-error", role: "alert", {crate::os_words::words(&problem)} }
                     }
                 }
                 div { class: "ws-row-control",
@@ -401,7 +401,7 @@ fn ConnectForm(view: McpConnectView) -> Element {
                     div { class: "ws-row-text",
                         div { class: "ws-row-title", "How it connects" }
                         div { class: "ws-row-desc",
-                            "A URL is a remote server. A command runs on this Mac."
+                            {crate::os_words::words("A URL is a remote server. A command runs on this Mac.")}
                         }
                     }
                     div { class: "ws-row-control",
@@ -527,7 +527,7 @@ fn ConnectForm(view: McpConnectView) -> Element {
                             }
                         }
                         if let Some(hint) = &view.reference_hint {
-                            div { class: "ws-row-desc", "{hint}" }
+                            div { class: "ws-row-desc", {crate::os_words::words(&hint)} }
                         }
                     }
                     div { class: "ws-row-control",
@@ -550,7 +550,7 @@ fn ConnectForm(view: McpConnectView) -> Element {
                     div { class: "ws-row-text",
                         div { class: "ws-row-title", "{view.oauth_label}" }
                         if let Some(note) = &view.oauth_note {
-                            div { class: "ws-row-desc", "{note}" }
+                            div { class: "ws-row-desc", {crate::os_words::words(&note)} }
                         }
                     }
                     div { class: "ws-row-control",
@@ -567,7 +567,7 @@ fn ConnectForm(view: McpConnectView) -> Element {
                 div { class: "ws-row",
                     div { class: "ws-row-text",
                         div { class: "ws-row-title", "{view.oauth_label}" }
-                        div { class: "ws-row-desc", "{note}" }
+                        div { class: "ws-row-desc", {crate::os_words::words(&note)} }
                     }
                 }
             }
@@ -580,7 +580,7 @@ fn ConnectForm(view: McpConnectView) -> Element {
                             "{field.label}"
                         }
                         if let Some(note) = &field.note {
-                            div { class: "ws-row-desc", "{note}" }
+                            div { class: "ws-row-desc", {crate::os_words::words(&note)} }
                         }
                         div { class: "ws-row-desc", "Optional now: you can save it later from Manage." }
                     }
@@ -601,13 +601,13 @@ fn ConnectForm(view: McpConnectView) -> Element {
             }
             if let Some(error) = &view.error {
                 div { class: "ws-row",
-                    div { class: "ws-error", role: "alert", "{error}" }
+                    div { class: "ws-error", role: "alert", {crate::os_words::words(&error)} }
                 }
             }
             div { class: "ws-row",
                 div { class: "ws-row-text",
                     if let Some(reason) = &view.submit_disabled_reason {
-                        div { class: "ws-row-desc", "{reason}" }
+                        div { class: "ws-row-desc", {crate::os_words::words(&reason)} }
                     }
                 }
                 div { class: "ws-row-control ws-row-actions",
@@ -645,7 +645,7 @@ fn TextBox(
         div { class: "ws-row",
             div { class: "ws-row-text",
                 div { class: "ws-row-title", "{title}" }
-                div { class: "ws-row-desc", "{description}" }
+                div { class: "ws-row-desc", {crate::os_words::words(&description)} }
             }
             div { class: "ws-row-control",
                 input {
@@ -680,10 +680,10 @@ fn ManagePanel(view: McpManageView) -> Element {
                     }
                     div { class: "ws-row-desc mcp-transport", "{view.transport}" }
                     if let Some(notes) = &view.notes {
-                        div { class: "ws-row-desc", "{notes}" }
+                        div { class: "ws-row-desc", {crate::os_words::words(&notes)} }
                     }
                     if let Some(error) = &view.error {
-                        div { class: "ws-error", role: "alert", "{error}" }
+                        div { class: "ws-error", role: "alert", {crate::os_words::words(&error)} }
                     }
                 }
             }
@@ -708,7 +708,7 @@ fn ManagePanel(view: McpManageView) -> Element {
                 OAuthBlock { instance_id: view.instance_id.clone(), view: oauth }
             }
             if let Some(note) = &view.secrets_note {
-                div { class: "ws-note", "{note}" }
+                div { class: "ws-note", {crate::os_words::words(&note)} }
             }
             for secret in view.secrets.iter() {
                 SecretRow {
@@ -733,7 +733,7 @@ fn ManagePanel(view: McpManageView) -> Element {
                     if let Some(prompt) = &view.remove_prompt {
                         div { class: "ws-row-title", "{prompt}" }
                     } else if let Some(reason) = &view.remove_disabled_reason {
-                        div { class: "ws-row-desc", "{reason}" }
+                        div { class: "ws-row-desc", {crate::os_words::words(&reason)} }
                     }
                 }
                 div { class: "ws-row-control ws-row-actions",
@@ -801,7 +801,7 @@ fn OAuthBlock(instance_id: String, view: McpOAuthView) -> Element {
                     Pill { label: view.status_label.clone(), tone: view.tone }
                 }
                 if let Some(detail) = &view.detail {
-                    div { class: "ws-row-desc", "{detail}" }
+                    div { class: "ws-row-desc", {crate::os_words::words(&detail)} }
                 }
                 if let Some(url) = &view.waiting_url {
                     a {
@@ -813,10 +813,10 @@ fn OAuthBlock(instance_id: String, view: McpOAuthView) -> Element {
                     }
                 }
                 if let Some(reason) = &view.sign_in_disabled_reason {
-                    div { class: "ws-row-desc", "{reason}" }
+                    div { class: "ws-row-desc", {crate::os_words::words(&reason)} }
                 }
                 if let Some(error) = &view.error {
-                    div { class: "ws-error", role: "alert", "{error}" }
+                    div { class: "ws-error", role: "alert", {crate::os_words::words(&error)} }
                 }
             }
             div { class: "ws-row-control ws-row-actions",
@@ -850,7 +850,7 @@ fn OAuthBlock(instance_id: String, view: McpOAuthView) -> Element {
                         span { class: "mcp-hint", "{hint}" }
                     }
                 }
-                div { class: "ws-row-desc", "{view.client_note}" }
+                div { class: "ws-row-desc", {crate::os_words::words(&view.client_note)} }
             }
             div { class: "ws-row-control ws-row-actions",
                 input {
@@ -922,10 +922,10 @@ fn SecretRow(instance_id: String, secret: McpSecretRowView) -> Element {
                     }
                 }
                 if let Some(note) = &secret.note {
-                    div { class: "ws-row-desc", "{note}" }
+                    div { class: "ws-row-desc", {crate::os_words::words(&note)} }
                 }
                 if let Some(error) = &secret.error {
-                    div { class: "ws-error", role: "alert", "{error}" }
+                    div { class: "ws-error", role: "alert", {crate::os_words::words(&error)} }
                 }
             }
             div { class: "ws-row-control ws-row-actions",
@@ -967,9 +967,9 @@ fn ToolsEditor(instance_id: String, tools: McpToolsView) -> Element {
                     span { class: "ws-row-title", "Allowed tools" }
                     span { class: "mcp-hint", "{tools.summary}" }
                 }
-                div { class: "ws-row-desc", "{tools.help}" }
+                div { class: "ws-row-desc", {crate::os_words::words(&tools.help)} }
                 if let Some(error) = &tools.error {
-                    div { class: "ws-error", role: "alert", "{error}" }
+                    div { class: "ws-error", role: "alert", {crate::os_words::words(&error)} }
                 }
             }
             div { class: "ws-row-control ws-row-actions",
@@ -1140,7 +1140,7 @@ pub fn McpRepositoryBlock(view: McpRepositoryView) -> Element {
         section { class: "pg-card", aria_label: "{view.heading}",
             div { class: "pg-card-head",
                 h2 { class: "pg-card-title", "{view.heading}" }
-                span { class: "pg-card-sub", "{view.note}" }
+                span { class: "pg-card-sub", {crate::os_words::words(&view.note)} }
                 if !view.summary.is_empty() {
                     span { class: "pg-card-count", "{view.summary}" }
                 }
@@ -1256,7 +1256,7 @@ fn AddByUrl(
                     "{labels.submit_label}"
                 }
                 if let Some(problem) = &problem {
-                    div { class: "ws-error", role: "alert", "{problem}" }
+                    div { class: "ws-error", role: "alert", {crate::os_words::words(&problem)} }
                 }
             }
         }
@@ -1310,7 +1310,7 @@ fn MergeList(view: McpMergeView) -> Element {
             }
             div { class: "ws-row",
                 div { class: "ws-row-text",
-                    div { class: "ws-row-desc", "{view.hint}" }
+                    div { class: "ws-row-desc", {crate::os_words::words(&view.hint)} }
                 }
             }
             for set in view.sets.iter() {
@@ -1319,15 +1319,15 @@ fn MergeList(view: McpMergeView) -> Element {
                         div { class: "title-row",
                             span { class: "ws-row-title", "Keeps {set.kept}" }
                         }
-                        div { class: "ws-row-desc", "{set.removes}" }
+                        div { class: "ws-row-desc", {crate::os_words::words(&set.removes)} }
                         if let Some(carries) = &set.carries {
-                            div { class: "ws-row-desc", "{carries}" }
+                            div { class: "ws-row-desc", {crate::os_words::words(&carries)} }
                         }
                     }
                 }
             }
             for line in view.differing.iter() {
-                div { class: "ws-note mcp-warn", "{line}" }
+                div { class: "ws-note mcp-warn", {crate::os_words::words(&line)} }
             }
             div { class: "ws-row",
                 div { class: "ws-row-text" }
@@ -1382,7 +1382,7 @@ fn ImportBlock(view: McpImportView) -> Element {
                         }
                     }
                     if let Some(summary) = &view.summary {
-                        div { class: "ws-row-desc", "{summary}" }
+                        div { class: "ws-row-desc", {crate::os_words::words(&summary)} }
                     }
                 }
                 div { class: "ws-row-control",
@@ -1413,11 +1413,11 @@ fn ImportBlock(view: McpImportView) -> Element {
                     ImportRow { key: "{row.row_id}", row: row.clone() }
                 }
                 for problem in view.problems.iter() {
-                    div { class: "ws-note mcp-warn", "{problem}" }
+                    div { class: "ws-note mcp-warn", {crate::os_words::words(&problem)} }
                 }
                 div { class: "ws-row",
                     div { class: "ws-row-text",
-                        div { class: "ws-row-desc", "{view.hint}" }
+                        div { class: "ws-row-desc", {crate::os_words::words(&view.hint)} }
                     }
                     div { class: "ws-row-control",
                         button {
@@ -1461,20 +1461,20 @@ fn ImportRow(row: McpImportRowView) -> Element {
                     }
                 }
                 if let Some(sources) = &row.sources {
-                    div { class: "ws-row-desc mcp-sources", "{sources}" }
+                    div { class: "ws-row-desc mcp-sources", {crate::os_words::words(&sources)} }
                 }
                 div { class: "ws-row-desc mcp-transport", "{row.transport}" }
                 for secret in row.secrets.iter() {
                     div { class: "ws-row-desc", span { class: "mcp-hint", "{secret}" } }
                 }
                 if let Some(note) = &row.env_note {
-                    div { class: "ws-row-desc", "{note}" }
+                    div { class: "ws-row-desc", {crate::os_words::words(&note)} }
                 }
                 for warning in row.warnings.iter() {
-                    div { class: "ws-row-desc mcp-warn", "{warning}" }
+                    div { class: "ws-row-desc mcp-warn", {crate::os_words::words(&warning)} }
                 }
                 if let Some(error) = row.rename.as_ref().and_then(|r| r.error.clone()) {
-                    div { class: "ws-error", role: "alert", "{error}" }
+                    div { class: "ws-error", role: "alert", {crate::os_words::words(&error)} }
                 }
             }
             if let Some(rename) = &row.rename {

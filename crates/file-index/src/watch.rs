@@ -121,7 +121,7 @@ impl WatchedIndex {
         hook: Option<ScanHook>,
         walk_hook: Option<ScanHook>,
     ) -> Result<Self, WatchError> {
-        let root = root.as_ref().canonicalize()?;
+        let root = ot_platform::files::canonicalize(root.as_ref())?;
         let index = Arc::new(RwLock::new(FileIndex::from_entries(
             root.clone(),
             [],

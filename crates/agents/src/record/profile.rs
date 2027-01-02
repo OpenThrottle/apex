@@ -58,9 +58,7 @@ fn no_host_only(_: &str) -> bool {
 }
 
 fn home() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .filter(|h| !h.is_empty())
-        .map(PathBuf::from)
+    ot_platform::home_dir()
 }
 
 const CLAUDE: Profile = Profile {
@@ -526,7 +524,11 @@ mod tests {
     #[test]
     fn the_config_homes_are_tokenized_paths() {
         let gemini = (ANTIGRAVITY.config_home)();
-        assert!(gemini.is_none_or(|t| t.path.ends_with("/.gemini") && t.token == "<GEMINI_HOME>"));
+        assert!(
+            gemini.is_none_or(
+                |t| Path::new(&t.path).ends_with(".gemini") && t.token == "<GEMINI_HOME>"
+            )
+        );
         let codex = (CODEX.config_home)();
         assert!(codex.is_none_or(|t| t.token == "<CODEX_HOME>"));
     }

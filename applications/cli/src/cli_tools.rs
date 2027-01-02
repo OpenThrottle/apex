@@ -8,7 +8,6 @@
 use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::io::ErrorKind;
-use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
@@ -18,6 +17,7 @@ use serde::Serialize;
 use ot_client::{PathInfo, ShadowKind};
 
 use crate::daemon::{Where, probe};
+use crate::os::{is_link, link as make_link, link_name, read_link};
 
 /// The binaries linked. Never `otd`: the daemon is started by the app, and a link to it on PATH
 /// would invite a second one.
@@ -104,31 +104,47 @@ fn io_failure(path: &Path, what: &str, source: std::io::Error) -> Failure {
 
 // ---- pure core -------------------------------------------------------------------------------
 
-/// The directories `install` chooses between, and `uninstall` and `status` look in.
-pub(crate) fn candidate_dirs(home: &Path) -> [PathBuf; 2] {
-    [home.join(".local/bin"), PathBuf::from("/usr/local/bin")]
+/// The file of the program `name`.
+fn program_file(name: &str) -> String {
+    format!("{name}{}", std::env::consts::EXE_SUFFIX)
 }
 
-/// `~/.local/bin` when `path` contains it, else `/usr/local/bin`.
+/// The directories `install` chooses between, and `uninstall` and `status` look in.
+pub(crate) fn candidate_dirs(home: &Path) -> [PathBuf; 2] {
+    let system = if cfg!(windows) {
+        // On every user's PATH, and theirs to write.
+        home.join(r"AppData\Local\Microsoft\WindowsApps")
+    } else {
+        PathBuf::from("/usr/local/bin")
+    };
+    [home.join(".local").join("bin"), system]
+}
+
+/// The first of [`candidate_dirs`] when `path` contains it, else the second.
 pub(crate) fn default_dir(path: &str, home: &Path) -> PathBuf {
     let [local, system] = candidate_dirs(home);
     if on_path(path, &local) { local } else { system }
 }
 
 fn path_entries(path: &str) -> impl Iterator<Item = &str> {
-    path.split(':').filter(|entry| !entry.is_empty())
+    let separator = if cfg!(windows) { ';' } else { ':' };
+    path.split(separator).filter(|entry| !entry.is_empty())
 }
 
 fn same_path(a: &Path, b: &Path) -> bool {
     a == b
         || matches!(
-            (std::fs::canonicalize(a), std::fs::canonicalize(b)),
+            (ot_platform::files::canonicalize(a), ot_platform::files::canonicalize(b)),
             (Ok(a), Ok(b)) if a == b
         )
 }
 
-/// Whether `path` lies in `<name>.app/Contents/MacOS/`.
+/// Whether `path` lies in `<name>.app/Contents/MacOS/`; on Windows, in an `OpenThrottle` folder of
+/// programs, where the installer puts them.
 pub(crate) fn in_bundle(path: &Path) -> bool {
+    if cfg!(windows) {
+        return path.parent().and_then(Path::file_name) == Some(OsStr::new("OpenThrottle"));
+    }
     path.ancestors().skip(1).any(|dir| {
         let contents = dir.parent();
         dir.file_name() == Some(OsStr::new("MacOS"))
@@ -160,13 +176,13 @@ pub(crate) enum LinkState {
 
 /// Where a symlink leads: the canonical target, or for a dangling one the literal target.
 fn link_target(link: &Path) -> Option<PathBuf> {
-    let literal = std::fs::read_link(link).ok()?;
+    let literal = read_link(link).ok()?;
     let literal = if literal.is_absolute() {
         literal
     } else {
         link.parent().unwrap_or(Path::new("/")).join(literal)
     };
-    Some(std::fs::canonicalize(link).unwrap_or(literal))
+    Some(ot_platform::files::canonicalize(&literal).unwrap_or(literal))
 }
 
 /// Classify `link` against the binary it should point at.
@@ -174,7 +190,7 @@ pub(crate) fn link_state(link: &Path, expected: &Path) -> (LinkState, Option<Pat
     let Ok(meta) = std::fs::symlink_metadata(link) else {
         return (LinkState::Missing, None);
     };
-    if meta.file_type().is_symlink() {
+    if is_link(link) {
         let target = link_target(link);
         let state = match &target {
             Some(t) if same_path(t, expected) => LinkState::Linked,
@@ -197,7 +213,15 @@ pub(crate) fn shadowed_by(path: &str, dir: &Path, name: &str, expected: &Path) -
         if same_path(entry, dir) {
             return None;
         }
-        let candidate = entry.join(name);
+        let candidate = if cfg!(windows) {
+            let Some(found) = ot_platform::program::find_in(entry, Path::new(name)) else {
+                continue;
+            };
+            // One of our own links is a file that starts the program.
+            link_target(&found).unwrap_or(found)
+        } else {
+            entry.join(name)
+        };
         if candidate.is_file() && !same_path(&candidate, expected) {
             return Some(candidate);
         }
@@ -251,14 +275,14 @@ pub(crate) fn install(
     }
     let mut plan = Vec::new();
     for name in LINKED {
-        let source = exe_dir.join(name);
+        let source = exe_dir.join(program_file(name));
         if !source.is_file() {
             return Err(Failure::Refused(format!(
                 "{} does not exist",
                 source.display()
             )));
         }
-        let link = dir.join(name);
+        let link = dir.join(link_name(name));
         let (state, target) = link_state(&link, &source);
         let refusal = match state {
             LinkState::Missing | LinkState::Linked | LinkState::Stale => None,
@@ -294,7 +318,7 @@ pub(crate) fn install(
             if state != LinkState::Missing {
                 std::fs::remove_file(&link).map_err(|e| io_failure(&link, "removing", e))?;
             }
-            symlink(&source, &link).map_err(|e| io_failure(&link, "linking", e))?;
+            make_link(&source, &link).map_err(|e| io_failure(&link, "linking", e))?;
             if state == LinkState::Missing {
                 Change::Created
             } else {
@@ -317,11 +341,8 @@ pub(crate) fn install(
 /// The [`LINKED`] names in `dirs` that are links into an OpenThrottle app: what `uninstall` removes.
 pub(crate) fn removable_links(dirs: &[PathBuf]) -> Vec<PathBuf> {
     dirs.iter()
-        .flat_map(|dir| LINKED.map(|name| dir.join(name)))
-        .filter(|link| {
-            std::fs::symlink_metadata(link).is_ok_and(|m| m.file_type().is_symlink())
-                && link_target(link).is_some_and(|t| in_bundle(&t))
-        })
+        .flat_map(|dir| LINKED.map(|name| dir.join(link_name(name))))
+        .filter(|link| is_link(link) && link_target(link).is_some_and(|t| in_bundle(&t)))
         .collect()
 }
 
@@ -424,8 +445,8 @@ pub(crate) fn status(exe_dir: &Path, dirs: &[PathBuf], default: &Path, path: &st
     let mut links = Vec::new();
     for dir in dirs {
         for name in LINKED {
-            let link = dir.join(name);
-            let source = exe_dir.join(name);
+            let link = dir.join(link_name(name));
+            let source = exe_dir.join(program_file(name));
             let (state, target) = link_state(&link, &source);
             links.push(LinkStatus {
                 name: name.to_owned(),
@@ -599,9 +620,9 @@ fn report_status(status: &CliStatus) -> String {
     out
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
-    use std::os::unix::fs::PermissionsExt as _;
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
 
     use super::*;
 
@@ -614,7 +635,7 @@ mod tests {
 
     fn fixture() -> Fixture {
         let tmp = tempfile::tempdir().expect("tempdir");
-        let root = std::fs::canonicalize(tmp.path()).expect("canonical");
+        let root = ot_platform::files::canonicalize(tmp.path()).expect("canonical");
         let macos = root.join("OpenThrottle.app/Contents/MacOS");
         let home = root.join("home");
         std::fs::create_dir_all(&macos).expect("macos");

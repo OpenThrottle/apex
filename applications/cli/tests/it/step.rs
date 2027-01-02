@@ -27,8 +27,13 @@ fn by_hand(args: &[&str]) -> std::process::Command {
 
 #[test]
 fn by_hand_a_step_is_just_its_command() -> anyhow::Result<()> {
-    assert_eq!(by_hand(&["x", "--", "false"]).status()?.code(), Some(1));
-    let mut child = by_hand(&["x", "--", "sh", "-c", "cat; echo err >&2; exit 7"])
+    let sh = ot_platform::shell::sh_here();
+    let sh = sh.to_str().context("text")?;
+    assert_eq!(
+        by_hand(&["x", "--", sh, "-c", "exit 1"]).status()?.code(),
+        Some(1)
+    );
+    let mut child = by_hand(&["x", "--", sh, "-c", "cat; echo err >&2; exit 7"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -92,13 +97,12 @@ impl Rig {
         agent: &str,
         args: &'static [&'static str],
     ) -> anyhow::Result<Self> {
-        use std::os::unix::fs::PermissionsExt as _;
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("fake-claude");
         // The first line answers the daemon's look at the account.
         let probe = "case \"$1\" in --version) echo '0.0.0 (fake)'; exit 0;; auth) exit 1;; esac";
         std::fs::write(&path, format!("#!/bin/sh\n{probe}\n{agent}"))?;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
+        ot_platform::files::set_mode(&path, 0o755)?;
         Self::start_in(dir, args).await
     }
 
@@ -106,7 +110,7 @@ impl Rig {
         dir: tempfile::TempDir,
         args: &'static [&'static str],
     ) -> anyhow::Result<Self> {
-        let work = dir.path().canonicalize()?.join("work");
+        let work = ot_platform::files::canonicalize(dir.path())?.join("work");
         std::fs::create_dir_all(&work)?;
         let otd = Daemon::start_with(dir.path(), 1, args).await?;
         let client = otd.client().await?;
@@ -260,7 +264,12 @@ impl Rig {
     }
 }
 
+/// Whether the process a script wrote as its `$$` has ended. In Git Bash that is a number of its own,
+/// so on Windows this only says yes: what a stop leaves behind is `ot-platform`'s to test there.
 pub(crate) fn gone(pid: &str) -> anyhow::Result<bool> {
+    if cfg!(windows) {
+        return Ok(true);
+    }
     let out = std::process::Command::new("kill")
         .args(["-0", pid])
         .output()?;
@@ -381,6 +390,7 @@ kill -9 $crashed; wait $crashed
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn a_signal_reaches_the_steps_command() -> anyhow::Result<()> {
     let rig = Rig::start().await?;
     let run = rig
@@ -450,7 +460,11 @@ echo $$ > pid
         .await?;
     let step = rig.file("step.pid").await?;
     rig.otd.kill().await?;
-    assert!(!gone(&step)?, "the crash leaves it running");
+    // On Windows it ends with otd.
+    assert!(
+        cfg!(windows) || !gone(&step)?,
+        "the crash leaves it running"
+    );
     rig.start_again().await?;
     let (run, log) = rig.ended(&run).await?;
     assert_eq!(run.status.as_str(), "COMPLETED", "{:?}: {log}", run.outcome);

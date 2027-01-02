@@ -69,16 +69,7 @@ fn wants_new_window(modifiers: Modifiers) -> bool {
 }
 
 /// A footer hint's keys as this platform writes them: Ctrl+ for ⌘ off macOS, Ctrl+Shift+ for ⇧⌘.
-pub(crate) fn platform_keys(keys: &str) -> String {
-    if cfg!(any(target_os = "macos", target_os = "ios")) {
-        keys.to_owned()
-    } else {
-        keys.replace("\u{2325}\u{21e7}\u{2318}", "Ctrl+Alt+Shift+")
-            .replace("\u{2325}\u{2318}", "Ctrl+Alt+")
-            .replace("\u{21e7}\u{2318}", "Ctrl+Shift+")
-            .replace('\u{2318}', "Ctrl+")
-    }
-}
+pub(crate) use crate::os_words::keys as platform_keys;
 
 /// Two toggles closer than this are one key press seen twice.
 const TOGGLE_DEBOUNCE: Duration = Duration::from_millis(250);

@@ -21,7 +21,7 @@ pub fn AgentClientsPage(view: AgentClientsSettingsView) -> Element {
     rsx! {
         div { id: "{view.anchor}", class: "ws-page",
             if let Some(reason) = &view.unavailable {
-                p { class: "para", "{view.explanation}" }
+                p { class: "para", {crate::os_words::words(&view.explanation)} }
                 Banner { text: reason.clone(), tone: Tone::Neutral }
             } else {
                 if let Some(issued) = &view.issued {
@@ -77,7 +77,7 @@ fn SetupSection(setup: AgentSetupView, reason: Option<String>) -> Element {
                     },
                 }
                 if let Some(detail) = tier_detail {
-                    div { class: "caption", "{detail}" }
+                    div { class: "caption", {crate::os_words::words(&detail)} }
                 }
             }
             if setup.show_name {
@@ -123,7 +123,7 @@ fn IssuedToken(issued: IssuedTokenView) -> Element {
     rsx! {
         SettingsSection { title: issued.title.clone(), padded: true,
             textarea { class: "field code", readonly: true, rows: "2", aria_label: "Token", "{issued.token}" }
-            div { class: "caption", "{issued.note}" }
+            div { class: "caption", {crate::os_words::words(&issued.note)} }
             div { class: "actions",
                 button {
                     class: "btn primary",
@@ -162,11 +162,11 @@ fn ConnectedList(view: AgentClientsSettingsView) -> Element {
             },
             if let Some(error) = &view.error {
                 div { class: "ws-note", role: "alert",
-                    span { class: "ws-error", "{error}" }
+                    span { class: "ws-error", {crate::os_words::words(&error)} }
                 }
             }
             if view.clients.is_empty() {
-                div { class: "ws-note", "{view.empty_message}" }
+                div { class: "ws-note", {crate::os_words::words(&view.empty_message)} }
             }
             for row in view.clients.iter() {
                 ClientRow { key: "{row.id}", row: row.clone(), reason: view.disabled_reason.clone() }
@@ -206,7 +206,7 @@ fn ClientRow(row: AgentClientRowView, reason: Option<String>) -> Element {
                 div { class: "ws-row-title", "{row.name}" }
                 div { class: if row.expired { "ws-row-desc t-warning" } else { "ws-row-desc" }, "{row.detail}" }
                 if let Some(hint) = &row.hint {
-                    div { class: "caption", "{hint}" }
+                    div { class: "caption", {crate::os_words::words(&hint)} }
                 }
                 if let Some(command) = &row.hint_command {
                     pre { class: "code", "{command}" }
@@ -221,7 +221,7 @@ fn ClientRow(row: AgentClientRowView, reason: Option<String>) -> Element {
                     Banner { text: error.clone(), tone: Tone::Danger }
                 }
                 if let Some(question) = &row.confirm_revoke {
-                    div { class: "caption", "{question}" }
+                    div { class: "caption", {crate::os_words::words(&question)} }
                     div { class: "actions",
                         button {
                             class: "btn danger",

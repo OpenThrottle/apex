@@ -102,26 +102,8 @@ impl PreparedMcp {
 /// Whether `program` can be run: an executable path, or a name found on `PATH`.
 #[must_use]
 pub fn has_program(program: &str) -> bool {
-    let path = Path::new(program);
-    if path.components().count() > 1 {
-        return is_executable(path);
-    }
-    crate::search_path::current().is_some_and(|paths| {
-        std::env::split_paths(&paths).any(|dir| is_executable(&dir.join(program)))
-    })
-}
-
-pub(crate) fn is_executable(path: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        path.metadata()
-            .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
-    }
-    #[cfg(not(unix))]
-    {
-        path.is_file()
-    }
+    let path = crate::search_path::current().unwrap_or_default();
+    ot_platform::program::find(Path::new(program), &path).is_some()
 }
 
 /// The runtimes `instance` needs: its preset's while it runs the preset's own command, none for a
@@ -643,6 +625,10 @@ impl SecretStore for SavedOnly<'_> {
     fn delete(&self, _secret_ref: &str) -> Result<(), SecretError> {
         Err(SecretError::Unsupported)
     }
+
+    fn name(&self) -> &'static str {
+        self.0.name()
+    }
 }
 
 /// What a runner needs to give its agents their MCP servers: where secrets are read from, how
@@ -875,10 +861,12 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(unix)]
     /// Notes the servers it was asked to refresh.
     #[derive(Debug, Default)]
     struct Refreshed(std::sync::Mutex<Vec<McpInstanceId>>);
 
+    #[cfg(unix)]
     impl McpAuthRefresher for Refreshed {
         fn refresh(&self, instances: Vec<McpInstance>) -> BoxFuture<'_, Vec<McpInstance>> {
             if let Ok(mut seen) = self.0.lock() {
@@ -1100,7 +1088,7 @@ mod tests {
         };
         let context = McpContext {
             builtin: Some(BuiltinMcp {
-                command: PathBuf::from("/bin/sh"),
+                command: ot_platform::shell::sh_here(),
                 socket: PathBuf::from("/data/otd.sock"),
             }),
             ..McpContext::default()
@@ -1112,7 +1100,7 @@ mod tests {
         else {
             anyhow::bail!("stdio");
         };
-        assert_eq!(command, "/bin/sh");
+        assert_eq!(command, &*ot_platform::shell::sh_here().to_string_lossy());
         assert_eq!(
             env.get(BUILTIN_SOCKET_ENV),
             Some(&ot_api::domain::McpResolvedValue::Plain {
@@ -1136,7 +1124,7 @@ mod tests {
         builtin.builtin = true;
         let context = McpContext {
             builtin: Some(BuiltinMcp {
-                command: PathBuf::from("/bin/sh"),
+                command: ot_platform::shell::sh_here(),
                 socket: PathBuf::from("/data/otd.sock"),
             }),
             ..McpContext::default()
@@ -1172,7 +1160,7 @@ mod tests {
     async fn the_browser_instance_runs_ot_mcp_browser_against_the_socket() -> anyhow::Result<()> {
         let context = McpContext {
             browser: Some(BrowserMcp {
-                command: PathBuf::from("/bin/sh"),
+                command: ot_platform::shell::sh_here(),
                 socket: PathBuf::from("/data/otd.sock"),
             }),
             ..McpContext::default()
@@ -1189,7 +1177,7 @@ mod tests {
         else {
             anyhow::bail!("stdio");
         };
-        assert_eq!(command, "/bin/sh");
+        assert_eq!(command, &*ot_platform::shell::sh_here().to_string_lossy());
         assert_eq!(args, &["--browser"]);
         assert_eq!(
             env.get(BUILTIN_SOCKET_ENV),
@@ -1208,7 +1196,7 @@ mod tests {
     -> anyhow::Result<()> {
         let context = McpContext {
             browser: Some(BrowserMcp {
-                command: PathBuf::from("/bin/sh"),
+                command: ot_platform::shell::sh_here(),
                 socket: PathBuf::from("/data/otd.sock"),
             }),
             ..McpContext::default()
@@ -1259,7 +1247,7 @@ mod tests {
     async fn a_threads_browser_instance_names_its_chat_without_a_run_grant() -> anyhow::Result<()> {
         let context = McpContext {
             browser: Some(BrowserMcp {
-                command: PathBuf::from("/bin/sh"),
+                command: ot_platform::shell::sh_here(),
                 socket: PathBuf::from("/data/otd.sock"),
             }),
             ..McpContext::default()
@@ -1467,7 +1455,9 @@ mod tests {
     #[test]
     fn programs_are_found_on_path_or_by_path() {
         assert!(has_program("sh"));
-        assert!(has_program("/bin/sh"));
+        assert!(has_program(
+            &ot_platform::shell::sh_here().to_string_lossy()
+        ));
         assert!(!has_program("definitely-not-a-program-ot"));
     }
 

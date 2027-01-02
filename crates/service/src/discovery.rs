@@ -28,7 +28,7 @@ use std::time::{Duration, SystemTime};
 
 use ot_api::domain::{
     Checkout, DiscoveryReport, ProjectFolder, ProjectFolderId, ProjectFolderKind, RepositoryId,
-    UnixMillis,
+    UnixMillis, stored_path,
 };
 use ot_file_index::DirWatcher;
 use ot_git::Git;
@@ -540,7 +540,7 @@ async fn link_found(
     pass: &mut Pass,
     report: &mut DiscoveryReport,
 ) -> Result<(), String> {
-    let path = dir.to_string_lossy().into_owned();
+    let path = stored_path(dir);
     let existing = pass.registered.get(&path).cloned();
     if pass.capped && existing.is_none() {
         report.skipped_over_cap += 1;
@@ -648,7 +648,7 @@ mod tests {
     fn repo(parent: &Path, name: &str) -> PathBuf {
         let dir = parent.join(name);
         std::fs::create_dir_all(&dir).expect("mkdir");
-        let dir = std::fs::canonicalize(&dir).expect("canonical");
+        let dir = ot_platform::files::canonicalize(&dir).expect("canonical");
         git(&dir, &["init", "-q", "-b", "main"]);
         std::fs::write(dir.join("a"), "a").expect("write");
         git(&dir, &["add", "a"]);
@@ -676,7 +676,7 @@ mod tests {
 
     async fn fixture() -> Fixture {
         let dir = tempfile::tempdir().expect("tempdir");
-        let base = std::fs::canonicalize(dir.path()).expect("canonical");
+        let base = ot_platform::files::canonicalize(dir.path()).expect("canonical");
         let root = base.join("root");
         std::fs::create_dir_all(&root).expect("mkdir");
         let store = Store::open(&base.join("ot.db")).await.expect("store");
@@ -766,20 +766,14 @@ mod tests {
             .into_iter()
             .map(|checkout| checkout.path)
             .collect();
-        assert!(
-            paths.contains(&two.to_string_lossy().into_owned()),
-            "{paths:?}"
-        );
-        assert!(
-            paths.contains(&three.to_string_lossy().into_owned()),
-            "{paths:?}"
-        );
+        assert!(paths.contains(&stored_path(&two)), "{paths:?}");
+        assert!(paths.contains(&stored_path(&three)), "{paths:?}");
     }
 
     #[test]
     fn the_walk_reads_plain_folders_only_and_stops_at_its_depth() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let root = std::fs::canonicalize(dir.path()).expect("canonical");
+        let root = ot_platform::files::canonicalize(dir.path()).expect("canonical");
         for path in [
             "a/b/c/d",
             "a/repo/.git",
@@ -823,7 +817,7 @@ mod tests {
         let checkouts = fx.store.list_folder_checkouts(fx.folder.id).await.unwrap();
         let gone = checkouts
             .iter()
-            .find(|c| c.path == alpha.to_string_lossy())
+            .find(|c| c.path == stored_path(&alpha))
             .expect("alpha stays registered");
         assert!(gone.missing_since.is_some());
         assert_eq!(checkouts.len(), 2, "nothing is deregistered");
@@ -871,14 +865,8 @@ mod tests {
         assert!(report.warnings.is_empty(), "{report:?}");
         let checkouts = fx.store.list_folder_checkouts(fx.folder.id).await.unwrap();
         let paths: Vec<_> = checkouts.iter().map(|c| c.path.clone()).collect();
-        assert!(
-            paths.contains(&app.to_string_lossy().into_owned()),
-            "{paths:?}"
-        );
-        assert!(
-            paths.contains(&sub.to_string_lossy().into_owned()),
-            "{paths:?}"
-        );
+        assert!(paths.contains(&stored_path(&app)), "{paths:?}");
+        assert!(paths.contains(&stored_path(&sub)), "{paths:?}");
         assert_ne!(checkouts[0].repository_id, checkouts[1].repository_id);
     }
 
@@ -937,7 +925,7 @@ mod tests {
             .await
             .expect("checkouts")
             .into_iter()
-            .find(|checkout| checkout.path == twin.to_string_lossy())
+            .find(|checkout| checkout.path == stored_path(&twin))
             .map(|checkout| checkout.kind);
         assert_eq!(kind, Some(ot_api::domain::CheckoutKind::Clone));
     }
@@ -961,7 +949,7 @@ mod tests {
             .await
             .expect("checkouts")
             .into_iter()
-            .filter(|checkout| checkout.path == worker.to_string_lossy())
+            .filter(|checkout| checkout.path == stored_path(&worker))
             .collect::<Vec<_>>();
         assert_eq!(checkout.len(), 1);
         let repository = fx

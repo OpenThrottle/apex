@@ -1,13 +1,12 @@
 //! Tests that need the real model in `~/.openthrottle/models`. Each one skips, saying so, when the
 //! model is absent (CI has no model cache).
 
-use std::path::PathBuf;
 use std::time::Instant;
 
 use ot_search::{Embedder, LazyEmbedder, cosine, default_model_dir};
 
 fn embedder() -> anyhow::Result<Option<Embedder>> {
-    let dir = default_model_dir(&PathBuf::from(std::env::var("HOME")?));
+    let dir = default_model_dir(&ot_platform::home_dir().unwrap_or_default());
     if !dir.join("onnx/model_quantized.onnx").exists() {
         eprintln!("skipped: no model at {}", dir.display());
         return Ok(None);
@@ -38,7 +37,7 @@ fn related_text_is_nearer_than_unrelated() -> anyhow::Result<()> {
 /// loaded again by the next call.
 #[tokio::test]
 async fn the_lazy_embedder_loads_on_use_and_drops_when_idle() -> anyhow::Result<()> {
-    let dir = default_model_dir(&PathBuf::from(std::env::var("HOME")?));
+    let dir = default_model_dir(&ot_platform::home_dir().unwrap_or_default());
     if !dir.join("onnx/model_quantized.onnx").exists() {
         eprintln!("skipped: no model at {}", dir.display());
         return Ok(());

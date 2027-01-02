@@ -1,4 +1,4 @@
-//! macOS: the status item's "Claude Code not found" (D6). Once the daemon is online, the packaged
+//! macOS and Windows: the status item's "Claude Code not found" (D6). Once the daemon is online, the packaged
 //! app runs its bundled `ot doctor --json` and reads whether the daemon found the `claude` agent and
 //! where its PATH came from. While Claude Code is missing the status item shows an entry that
 //! explains it and offers Restart Daemon. A port of the frozen SwiftUI app's `ClaudeCodeWatch`
@@ -79,21 +79,20 @@ pub(crate) fn explanation(source: Option<&str>) -> String {
 
 /// The bundled `ot`, when this executable runs from a packaged app that carries one.
 pub(crate) fn bundled_ot() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
+    let exe = ot_platform::files::canonicalize(&std::env::current_exe().ok()?).ok()?;
     // <bundle>/Contents/MacOS/<exe>, with `ot` beside it.
-    let ot = exe.parent()?.join("ot");
-    ot.is_file().then_some(ot)
+    ot_platform::program::find_in(exe.parent()?, "ot".as_ref())
 }
 
 /// Run `ot doctor --json` and read it. Blocking: call it off the main thread. Exit status 1 only
 /// means the doctor found a problem; the JSON is still on stdout.
 pub(crate) fn look(ot: &std::path::Path) -> ClaudeCode {
-    match Command::new(ot)
+    let mut command = Command::new(ot);
+    command
         .args(["doctor", "--json"])
         .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-    {
+        .stderr(Stdio::null());
+    match ot_platform::process::no_window(&mut command).output() {
         Ok(out) => parse(&out.stdout),
         Err(err) => {
             eprintln!("ot-app: could not run {}: {err}", ot.display());

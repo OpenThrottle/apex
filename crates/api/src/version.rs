@@ -113,9 +113,8 @@ fn track_from(version: &str, track: Option<&str>) -> Track {
 
 /// The file the install scripts write, holding the word `script`: `~/.openthrottle/apex/install-method`.
 pub fn script_marker_path() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
     Some(
-        PathBuf::from(home)
+        ot_platform::home_dir()?
             .join(".openthrottle")
             .join("apex")
             .join("install-method"),
@@ -186,7 +185,7 @@ pub fn install_method() -> InstallMethod {
     let Ok(exe) = std::env::current_exe() else {
         return InstallMethod::Unknown;
     };
-    let exe = exe.canonicalize().unwrap_or(exe);
+    let exe = ot_platform::files::canonicalize(&exe).unwrap_or(exe);
     let marker = script_marker_path().and_then(|p| std::fs::read_to_string(p).ok());
     let brew_cask_present = [
         "/opt/homebrew/Caskroom/openthrottle",

@@ -14,11 +14,10 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
+use ot_platform::process::Tree;
 use tokio::io::AsyncReadExt;
-use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 
-use crate::custom_worktree::kill_group;
 use crate::git::{Git, GitError};
 use crate::status::status;
 
@@ -344,14 +343,16 @@ enum OnDrop {
 
 /// Kills git and everything it started (ssh, a credential helper) unless it ended.
 struct Group {
-    pid: Option<u32>,
+    tree: Option<Tree>,
     on_drop: OnDrop,
 }
 
 impl Drop for Group {
     fn drop(&mut self) {
-        if self.on_drop == OnDrop::Kill {
-            kill_group(self.pid);
+        match (self.tree.take(), self.on_drop) {
+            (Some(tree), OnDrop::Kill) => tree.kill(),
+            (Some(tree), OnDrop::LetFinish) => tree.let_go(),
+            (None, _) => {}
         }
     }
 }
@@ -366,7 +367,7 @@ async fn run_unattended(
     on_drop: OnDrop,
     cancel: &CancellationToken,
 ) -> Result<(), PullError> {
-    let mut command = Command::new(git.program());
+    let mut command = git.command();
     command
         .args(["-c", "credential.interactive=false"])
         .arg("-C")
@@ -385,14 +386,14 @@ async fn run_unattended(
     if let Some(ssh) = batch_mode_ssh(git, dir, cancel).await? {
         command.env("GIT_SSH_COMMAND", ssh);
     }
-    #[cfg(unix)]
-    command.process_group(0);
-    let mut child = command.spawn().map_err(|source| GitError::Spawn {
+    Tree::prepare(command.as_std_mut());
+    let spawn_error = |source| GitError::Spawn {
         program: git.program().to_string_lossy().into_owned(),
         source,
-    })?;
+    };
+    let mut child = command.spawn().map_err(spawn_error)?;
     let mut group = Group {
-        pid: child.id(),
+        tree: Some(Tree::adopt(child.id()).map_err(spawn_error)?),
         on_drop,
     };
     let (send, mut said) = tokio::sync::watch::channel(Vec::new());
@@ -413,21 +414,20 @@ async fn run_unattended(
         () = cancel.cancelled() => Err(GitError::Cancelled.into()),
     };
     if ended.is_err() {
-        kill_group(group.pid);
+        if let Some(tree) = &group.tree {
+            tree.kill();
+        }
         let _ = child.kill().await;
     }
     // Its process id may be another's from here on.
-    group.pid = None;
+    group.tree = None;
     if let Some(reader) = reader {
         let abort = reader.abort_handle();
         if tokio::time::timeout(READER_GRACE, reader).await.is_err() {
             abort.abort();
         }
     }
-    let status = ended?.map_err(|source| GitError::Spawn {
-        program: git.program().to_string_lossy().into_owned(),
-        source,
-    })?;
+    let status = ended?.map_err(spawn_error)?;
     if status.success() {
         return Ok(());
     }

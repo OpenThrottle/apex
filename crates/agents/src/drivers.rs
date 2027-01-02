@@ -111,6 +111,16 @@ impl Drivers {
         self
     }
 
+    /// Count the CLI of the driver `id` as installed at `path`, wherever its name is found. For tests
+    /// that give the driver a program of their own.
+    #[must_use]
+    pub fn installed_at(self, id: &str, path: PathBuf) -> Self {
+        if let Some(entry) = self.drivers.get(id) {
+            *entry.binary.lock().unwrap_or_else(PoisonError::into_inner) = Some(path);
+        }
+        self
+    }
+
     /// The `local` driver's endpoint and models: set them and its next run and capabilities
     /// follow. Has no effect on a registry without that driver.
     #[must_use]
@@ -546,7 +556,7 @@ mod tests {
             version_args: &[],
         }));
         let found = drivers.resolve_binary("fake").expect("sh is on PATH");
-        assert!(found.ends_with("sh") && found.is_absolute());
+        assert!(found.file_stem().is_some_and(|name| name == "sh") && found.is_absolute());
         assert!(drivers.available("fake"));
         assert_eq!(drivers.clone().resolve_binary("fake"), Some(found));
     }

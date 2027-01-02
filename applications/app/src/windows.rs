@@ -348,6 +348,7 @@ pub(crate) fn window_of(key: u64) -> Option<std::rc::Rc<DesktopService>> {
 }
 
 /// The front window, for a dialog to sit on.
+#[cfg(any(target_os = "macos", windows))] // Only their tray has a dialog.
 pub(crate) fn front_window() -> Option<std::rc::Rc<DesktopService>> {
     last_used().and_then(window_of)
 }

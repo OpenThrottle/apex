@@ -1,5 +1,6 @@
 //! The CLI-neutral driver contract.
 
+use ot_platform::program::{find_in, name_of};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -7,6 +8,7 @@ use ot_api::domain::{
     AgentCommand, ChatAccess, DriverCapabilities, McpResolution, Question, QuestionAnswers,
     TURN_STAGING_PREFIX, TokenUsage, with_preamble,
 };
+use ot_platform::files::OwnerOnly as _;
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -242,7 +244,7 @@ impl Binary {
     /// not installed.
     #[must_use]
     pub fn resolve(&self) -> Option<PathBuf> {
-        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let home = ot_platform::home_dir();
         self.resolve_in(crate::search_path::current().as_deref(), home.as_deref())
     }
 
@@ -250,18 +252,14 @@ impl Binary {
     fn resolve_in(&self, path: Option<&std::ffi::OsStr>, home: Option<&Path>) -> Option<PathBuf> {
         let program = PathBuf::from(self.program());
         if program.components().count() > 1 {
-            return is_executable(&program).then_some(program);
+            return find_in(Path::new(""), &program);
         }
         let dirs: Vec<PathBuf> = path
             .into_iter()
             .flat_map(std::env::split_paths)
             .chain(ot_api::well_known_dirs(home))
             .collect();
-        let find = |name: &Path| {
-            dirs.iter()
-                .map(|dir| dir.join(name))
-                .find(|candidate| is_executable(candidate))
-        };
+        let find = |name: &Path| dirs.iter().find_map(|dir| find_in(dir, name));
         if let Some(found) = find(&program) {
             return Some(found);
         }
@@ -270,31 +268,16 @@ impl Binary {
         }
         self.aliases.iter().find_map(|alias| {
             dirs.iter()
-                .map(|dir| dir.join(alias))
-                .find(|candidate| is_executable(candidate) && self.is_alias_of_name(candidate))
+                .filter_map(|dir| find_in(dir, Path::new(alias)))
+                .find(|candidate| self.is_alias_of_name(candidate))
         })
     }
 
     /// Whether `candidate` is, through its symlinks, the file [`Self::name`]: the installer links
     /// `agent` and `cursor-agent` to one `cursor-agent` file.
     fn is_alias_of_name(&self, candidate: &Path) -> bool {
-        candidate
-            .canonicalize()
-            .is_ok_and(|real| real.file_name().is_some_and(|file| file == self.name))
-    }
-}
-
-/// A file someone may execute.
-fn is_executable(path: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        path.metadata()
-            .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
-    }
-    #[cfg(not(unix))]
-    {
-        path.is_file()
+        ot_platform::files::canonicalize(candidate)
+            .is_ok_and(|real| name_of(&real) == Some(self.name))
     }
 }
 
@@ -920,10 +903,7 @@ impl StagedImages {
             .and_then(|first| first.parent())
             .ok_or_else(|| std::io::Error::other("no image to stage"))?;
         let dir = parent.join(format!("{TURN_STAGING_PREFIX}{}", Uuid::now_v7().simple()));
-        let mut builder = std::fs::DirBuilder::new();
-        #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-        builder.create(&dir)?;
+        std::fs::DirBuilder::new().owner_only().create(&dir)?;
         // The guard exists from here on, so an early return removes the folder.
         let staged = Self { dir };
         let mut paths: Vec<PathBuf> = Vec::with_capacity(images.len());
@@ -1032,7 +1012,7 @@ mod tests {
     fn request() -> RunRequest {
         RunRequest {
             append_system_prompt: Some("Be terse.\n".to_owned()),
-            cwd: Some(PathBuf::from("/work")),
+            cwd: Some(PathBuf::from(ot_platform::abs!("/work"))),
             add_dirs: vec![PathBuf::from("/extra")],
             ..RunRequest::new("hi", Uuid::nil())
         }
@@ -1149,7 +1129,10 @@ mod tests {
         let adapted = request().adapted(&traits);
         assert_eq!(
             adapted.add_dirs,
-            [PathBuf::from("/work"), PathBuf::from("/extra")]
+            [
+                PathBuf::from(ot_platform::abs!("/work")),
+                PathBuf::from("/extra")
+            ]
         );
         assert_eq!(adapted.adapted(&traits).add_dirs.len(), 2);
     }
@@ -1169,11 +1152,10 @@ mod tests {
 
     /// An executable script at `dir/name`.
     fn fake_cli(dir: &Path, name: &str) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt as _;
         std::fs::create_dir_all(dir).expect("mkdir");
         let path = dir.join(name);
         std::fs::write(&path, "#!/bin/sh\n").expect("write");
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        ot_platform::files::set_mode(&path, 0o755).expect("chmod");
         path
     }
 
@@ -1235,6 +1217,7 @@ mod tests {
     }
 
     /// What Cursor's installer lays down: `agent` and `cursor-agent` both link to one file.
+    #[cfg(unix)]
     fn cursor_install(home: &Path, links: &[&str]) -> PathBuf {
         let real = fake_cli(
             &home.join(".local/share/cursor-agent/versions/1"),
@@ -1248,6 +1231,7 @@ mod tests {
         bin
     }
 
+    #[cfg(unix)]
     #[test]
     fn an_alias_is_found_when_the_primary_name_is_missing() {
         let home = tempfile::tempdir().expect("tempdir");
@@ -1258,6 +1242,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_primary_name_wins_over_an_alias() {
         let home = tempfile::tempdir().expect("tempdir");
@@ -1284,6 +1269,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn an_earlier_alias_wins_and_the_path_comes_before_well_known_dirs() {
         let home = tempfile::tempdir().expect("tempdir");

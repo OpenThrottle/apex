@@ -258,10 +258,8 @@ async fn an_ignored_file_in_the_way_is_not_replaced() {
     assert_eq!(kept, "mine\n");
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn the_users_hook_runs_and_may_leave_something_running() {
-    use std::os::unix::fs::PermissionsExt as _;
     let f = fixture();
     let mine = f.mine.path();
     let hook = mine.join(".git/hooks/post-merge");
@@ -270,7 +268,7 @@ async fn the_users_hook_runs_and_may_leave_something_running() {
         ".git/hooks/post-merge",
         "#!/bin/sh\nsleep 20 &\necho ran > .git/hook-ran\n",
     );
-    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    ot_platform::files::set_mode(&hook, 0o755).expect("chmod");
     f.publish(&["b"]);
     let started = Instant::now();
     assert_eq!(f.pull().await.expect("pull"), Pulled::Updated(1));
@@ -298,10 +296,8 @@ fn server(answer: Option<&'static str>) -> String {
     url
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn a_remote_that_wants_a_login_fails_and_opens_nothing() {
-    use std::os::unix::fs::PermissionsExt as _;
     let f = fixture();
     let mine = f.mine.path();
     let asked = mine.join(".git/asked");
@@ -311,7 +307,7 @@ async fn a_remote_that_wants_a_login_fails_and_opens_nothing() {
         ".git/askpass",
         &format!("#!/bin/sh\ntouch '{}'\necho x\n", asked.display()),
     );
-    std::fs::set_permissions(&askpass, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    ot_platform::files::set_mode(&askpass, 0o755).expect("chmod");
     sh(
         mine,
         &["config", "core.askPass", &askpass.display().to_string()],

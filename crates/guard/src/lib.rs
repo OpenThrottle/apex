@@ -16,6 +16,7 @@
 
 mod hook;
 mod paths;
+mod powershell;
 mod rules;
 mod shell;
 mod tools;
@@ -162,13 +163,16 @@ impl Context {
     }
 }
 
-/// `/tmp`, `/private/tmp`, `/var/folders` and `$TMPDIR`: where live tests build fake homes.
+/// `/tmp`, `/private/tmp`, `/var/folders` and `$TMPDIR` (on Windows the user's temp folder): where live tests build fake homes.
 #[must_use]
 pub fn default_temp_dirs() -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = ["/tmp", "/private/tmp", "/var/folders"]
         .into_iter()
         .map(PathBuf::from)
         .collect();
+    if cfg!(windows) {
+        dirs = vec![std::env::temp_dir()];
+    }
     if let Some(tmp) = std::env::var_os("TMPDIR").filter(|tmp| !tmp.is_empty()) {
         dirs.push(PathBuf::from(tmp));
     }

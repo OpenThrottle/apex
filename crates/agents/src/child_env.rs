@@ -25,6 +25,40 @@ pub const BASE_KEYS: &[&str] = &[
     "HOME", "LANG", "LC_ALL", "LOGNAME", "PATH", "SHELL", "TERM", "TMPDIR", "USER",
 ];
 
+/// What a program on Windows needs on top of [`BASE_KEYS`]: where the system, the user's folders and
+/// the temp folder are (without `SystemRoot` many do not even start), and who the user is. Windows
+/// does not tell the case of a name apart, so neither does the allowlist there.
+pub const WINDOWS_KEYS: &[&str] = &[
+    "ALLUSERSPROFILE",
+    "APPDATA",
+    "COMMONPROGRAMFILES",
+    "COMMONPROGRAMFILES(X86)",
+    "COMMONPROGRAMW6432",
+    "COMPUTERNAME",
+    "COMSPEC",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "LOCALAPPDATA",
+    "NUMBER_OF_PROCESSORS",
+    "OS",
+    "PATHEXT",
+    "PROCESSOR_ARCHITECTURE",
+    "PROGRAMDATA",
+    "PROGRAMFILES",
+    "PROGRAMFILES(X86)",
+    "PROGRAMW6432",
+    "PSMODULEPATH",
+    "PUBLIC",
+    "SYSTEMDRIVE",
+    "SYSTEMROOT",
+    "TEMP",
+    "TMP",
+    "USERDOMAIN",
+    "USERNAME",
+    "USERPROFILE",
+    "WINDIR",
+];
+
 /// Host key prefixes every child gets (the rest of the `LC_*` locale family).
 pub const BASE_PREFIXES: &[&str] = &["LC_"];
 
@@ -61,6 +95,17 @@ pub struct ChildEnv {
     pub dropped: Vec<String>,
 }
 
+impl ChildEnv {
+    /// The value of `name`, as this module spells it.
+    #[must_use]
+    pub fn get(&self, name: &str) -> Option<&std::ffi::OsStr> {
+        self.vars
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.as_os_str())
+    }
+}
+
 impl std::fmt::Debug for ChildEnv {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let vars: Vec<_> = self.vars.iter().map(|(name, _)| name).collect();
@@ -89,6 +134,15 @@ pub fn parse_passthrough(raw: &str) -> Vec<String> {
         .collect()
 }
 
+/// `name` as the lists above spell it: Windows takes `Path` and `PATH` for one variable.
+fn spelled(name: &str) -> String {
+    if cfg!(windows) {
+        name.to_ascii_uppercase()
+    } else {
+        name.to_owned()
+    }
+}
+
 fn denied(name: &str) -> bool {
     DENIED_PREFIXES
         .iter()
@@ -112,6 +166,7 @@ pub fn build(
     let allowed = |name: &str| {
         !denied(name)
             && (BASE_KEYS.contains(&name)
+                || (cfg!(windows) && WINDOWS_KEYS.contains(&name))
                 || BASE_PREFIXES.iter().any(|p| name.starts_with(p))
                 || policy.keys.contains(&name)
                 || policy.prefixes.iter().any(|p| name.starts_with(p))
@@ -121,14 +176,21 @@ pub fn build(
     let mut dropped = Vec::new();
     for (name, value) in host {
         match name.to_str() {
-            Some(text) if allowed(text) => {
+            Some(text) if allowed(&spelled(text)) => {
                 vars.insert(name.clone(), value.clone());
             }
             Some(text) => dropped.push(text.to_owned()),
             None => dropped.push(name.to_string_lossy().into_owned()),
         }
     }
+    for (name, value) in ot_platform::program::GIT_ENV {
+        vars.insert(name.into(), value.into());
+    }
     for (name, value) in extras {
+        // One variable for Windows, whichever case each spells it in.
+        if cfg!(windows) {
+            vars.retain(|host, _| !host.eq_ignore_ascii_case(name));
+        }
         vars.insert(name.clone(), value.clone());
     }
     dropped.retain(|name| !extras.iter().any(|(extra, _)| extra == name.as_str()));
@@ -186,7 +248,12 @@ mod tests {
     #[test]
     fn only_the_base_keys_pass_with_no_policy() {
         let env = build(&host(), HostEnv::NONE, &[]);
-        assert_eq!(names(&env), ["HOME", "LANG", "LC_CTYPE", "PATH", "USER"]);
+        let passed: Vec<_> = names(&env)
+            .into_iter()
+            // Git's settings, on Windows.
+            .filter(|name| !name.starts_with("GIT_CONFIG_"))
+            .collect();
+        assert_eq!(passed, ["HOME", "LANG", "LC_CTYPE", "PATH", "USER"]);
         assert_eq!(
             env.dropped,
             [
@@ -198,6 +265,26 @@ mod tests {
                 "OPENTHROTTLE_MCP_AUTH_TOKEN",
             ]
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_names_are_one_whatever_their_case() {
+        let host = pairs(&[
+            ("SystemRoot", "C:\\Windows"),
+            ("claude_code_sse_port", "1"),
+            ("Temp", "C:\\Temp"),
+            ("Secret", "x"),
+        ]);
+        let env = build(&host, HostEnv::NONE, &pairs(&[("TEMP", "D:\\")]));
+        let names = names(&env);
+        assert!(
+            names.contains(&"SystemRoot") && names.contains(&"TEMP"),
+            "{names:?}"
+        );
+        assert!(!names.contains(&"Temp"));
+        assert_eq!(env.get("GIT_CONFIG_KEY_0"), Some("core.longpaths".as_ref()));
+        assert_eq!(env.dropped, ["Secret", "claude_code_sse_port"]);
     }
 
     #[test]

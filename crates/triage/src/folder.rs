@@ -5,6 +5,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use ot_platform::files::OwnerOnly as _;
+
 /// The folder in the data folder that holds every triage.
 pub const TRIAGE_FOLDER: &str = "triage";
 /// The clone in it that each triage's source is checked out from.
@@ -38,11 +40,11 @@ pub fn new_folder(root: &Path) -> io::Result<PathBuf> {
 }
 
 fn make_dir(dir: &Path, recursive: bool) -> io::Result<()> {
-    let mut builder = std::fs::DirBuilder::new();
-    builder.recursive(recursive);
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(dir)
+    if recursive {
+        return ot_platform::files::create_private_dir(dir);
+    }
+    // On Windows it takes the access list of the folder it is in.
+    std::fs::DirBuilder::new().owner_only().create(dir)
 }
 
 /// Whether [`new_folder`] made a folder of this name: nothing else in the triage folder is deleted.

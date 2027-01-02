@@ -227,7 +227,11 @@ impl Service {
                 .parent()
                 .ok_or_else(|| std::io::Error::other("no folder"))?;
             let file = stored_path(folder, &attachment);
-            std::fs::File::open(&temp)?.sync_all()?;
+            // Windows flushes only a file opened to write.
+            std::fs::File::options()
+                .write(true)
+                .open(&temp)?
+                .sync_all()?;
             std::fs::rename(&temp, &file)?;
             Ok((attachment, file))
         })

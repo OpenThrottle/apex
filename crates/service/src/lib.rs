@@ -4,6 +4,7 @@
 //! socket (mode 0600) and, when enabled, a TCP port inside pinned self-signed TLS with per-device
 //! tokens (ADR-10, ADR-15), both speaking JSON-RPC over WebSocket so subscriptions work on each.
 
+mod account;
 mod action_suggestions;
 mod actions;
 mod agent;
@@ -72,6 +73,7 @@ mod automation_queue;
 mod automations;
 mod host;
 mod host_notices;
+mod local_socket;
 mod loop_commands;
 mod loop_slots;
 mod loops;
@@ -169,6 +171,7 @@ pub use chain_runner::STOPPED_REASON;
 pub use clone::REPOSITORY_CLONE;
 pub use folders::{add_folder, register_folder};
 pub use local_models::KEY_REF as LOCAL_MODELS_KEY_REF;
+pub use local_socket::{OwnedSocket, clear_stale_socket};
 pub use model_fetch::{MODEL_FETCH, ModelFileSpec, ModelSource};
 pub use ot_agents::mcp::BuiltinMcp;
 use ot_agents::mcp::McpContext;
@@ -179,9 +182,7 @@ pub use ot_store::LiveSecrets;
 pub use publish::PublishRequest;
 pub use repository_pull::REPOSITORY_PULL;
 pub use scheduler::{Clock, ManualClock, SystemClock, TickReport};
-pub use serve::{
-    Listeners, OwnedSocket, ServeError, Serving, TcpListen, clear_stale_socket, serve,
-};
+pub use serve::{Listeners, ServeError, Serving, TcpListen, serve};
 pub use tls::{TailscaleCerts, TlsError, TlsIdentity, load_or_create as load_tls_identity};
 pub use webhook_relay::DEFAULT_URL as DEFAULT_WEBHOOK_RELAY_URL;
 
@@ -359,8 +360,8 @@ pub struct Config {
     /// settled.
     pub pr_watch_max_age: Duration,
     /// Where MCP server secrets are kept (OT plan c95247a4); `None` is the platform's store: the
-    /// macOS Keychain, or on Linux one that refuses to save. Tests pass a memory store. Either way
-    /// 1Password references are kept beside the database and read by [`Self::op`].
+    /// macOS Keychain, Windows Credential Manager, or on Linux one that refuses to save. Tests pass a
+    /// memory store. Either way 1Password references are kept beside the database and read by [`Self::op`].
     pub secrets: Option<Arc<dyn SecretStore>>,
     /// How 1Password's `op` is found. Tests that read a reference point it at a fake.
     pub op: OpCli,
@@ -455,9 +456,9 @@ impl UsageSources {
 
 /// `~/.openthrottle/models/nomic-ai/nomic-embed-text-v1.5`, v1's shared model cache (ADR-13).
 fn default_model_dir() -> PathBuf {
-    std::env::var_os("HOME").map_or_else(
+    ot_platform::home_dir().map_or_else(
         || PathBuf::from("models/nomic-embed-text-v1.5"),
-        |home| ot_loop::default_model_dir(Path::new(&home)),
+        |home| ot_loop::default_model_dir(&home),
     )
 }
 

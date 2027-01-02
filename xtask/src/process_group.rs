@@ -9,17 +9,16 @@
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicI32, Ordering};
 
-use std::os::unix::process::CommandExt;
-
 use nix::sys::signal::{self, SigHandler, Signal};
 use nix::unistd::Pid;
+use ot_platform::process::OwnGroup as _;
 
 const SLOTS: usize = 8;
 static GROUPS: [AtomicI32; SLOTS] = [const { AtomicI32::new(0) }; SLOTS];
 
 /// Run the command as the leader of its own process group.
 pub(crate) fn own_group(command: &mut Command) -> &mut Command {
-    command.process_group(0)
+    command.own_group()
 }
 
 /// Kill the group of `pid` (a child made with [`own_group`]) when this process is signalled.

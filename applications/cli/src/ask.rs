@@ -14,7 +14,6 @@ use std::time::{Duration, Instant};
 use anyhow::Context as _;
 use ot_client::domain::{AnsweredBy, CommandAnswer, UnixMillis};
 use ot_client::{ClientError, CommandAsk, CommandAskState, OtApiClient};
-use tokio::signal::unix::{SignalKind, signal};
 
 use crate::daemon::Where;
 use crate::step::{OWN_FAILURE, RUN_ENV, connect, refusal, run_id};
@@ -207,10 +206,10 @@ fn in_run(args: &Args, run: &OsStr) -> anyhow::Result<End> {
         .context("starting")?
         .block_on(async {
             // How a run is stopped, whatever for.
-            let mut stopped = signal(SignalKind::terminate())?;
+            let stopped = crate::os::stop_request()?;
             tokio::select! {
                 end = wait_for_answer(&args.at, ask) => end,
-                _ = stopped.recv() => Ok(End::Cancelled),
+                () = stopped => Ok(End::Cancelled),
             }
         })
 }

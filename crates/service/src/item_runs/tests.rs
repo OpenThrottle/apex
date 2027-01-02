@@ -406,7 +406,9 @@ async fn starting_a_command_over_keeps_the_subject_and_counts_once() -> anyhow::
         .register_checkout(NewCheckout {
             repository_id: rig.repository,
             kind: CheckoutKind::Primary,
-            path: folder.canonicalize()?.display().to_string(),
+            path: ot_platform::files::canonicalize(&folder)?
+                .display()
+                .to_string(),
             branch: None,
             display_name: None,
             foreign_skill_injection_enabled: false,

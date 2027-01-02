@@ -386,13 +386,13 @@ fn save_credentials(
     fingerprint: &str,
     host: &str,
 ) -> anyhow::Result<()> {
+    use ot_platform::files::OwnerOnly as _;
     use std::io::Write as _;
-    use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 
     if let Some(dir) = file.parent() {
         std::fs::DirBuilder::new()
             .recursive(true)
-            .mode(0o700)
+            .owner_only()
             .create(dir)
             .with_context(|| format!("creating {}", dir.display()))?;
     }
@@ -407,7 +407,7 @@ fn save_credentials(
         .write(true)
         .create(true)
         .truncate(true)
-        .mode(0o600)
+        .owner_only()
         .open(file)
         .with_context(|| format!("writing {}", file.display()))?;
     out.write_all(body.as_bytes())?;

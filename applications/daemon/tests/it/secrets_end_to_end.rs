@@ -2,7 +2,6 @@
 //! real `otd` that logs at trace level, the app's own logic (`ot-app-core`) as its client, a fake
 //! `op`, and a stand-in `claude` that prints each value it finds, as it is and in base64.
 
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -113,7 +112,7 @@ echo "{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\
             probe = common::FAKE_CLI_PROBE,
         ),
     )?;
-    std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755))?;
+    ot_platform::files::set_mode(&agent, 0o755)?;
     Ok(agent)
 }
 

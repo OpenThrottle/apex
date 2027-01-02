@@ -15,7 +15,6 @@ const PATIENCE: Duration = Duration::from_secs(60);
 /// Run the command with an opener that appends its address and `BROWSER` to `dir/opened`, and return
 /// what it printed on stderr and what the opener was given.
 async fn open(dir: &Path, socket: &Path, url: &str) -> anyhow::Result<(String, String)> {
-    use std::os::unix::fs::PermissionsExt as _;
     let opened = dir.join("opened");
     let _ = std::fs::remove_file(&opened);
     let opener = dir.join("opener");
@@ -26,7 +25,7 @@ async fn open(dir: &Path, socket: &Path, url: &str) -> anyhow::Result<(String, S
             opened.display()
         ),
     )?;
-    std::fs::set_permissions(&opener, std::fs::Permissions::from_mode(0o755))?;
+    ot_platform::files::set_mode(&opener, 0o755)?;
     let out = Command::new(bins::ot()?)
         .args(["terminal", "open-url", "--socket"])
         .arg(socket)
@@ -63,11 +62,14 @@ async fn a_page_goes_to_the_computer_when_otd_does_not_answer() -> anyhow::Resul
     assert_eq!(printed, format!("Opening {url}\n"));
     assert_eq!(opened, format!("{url} BROWSER=unset\n"));
 
-    // It takes the connection and never says a word.
-    let mute = dir.path().join("mute.sock");
-    let _listener = std::os::unix::net::UnixListener::bind(&mute)?;
-    let (printed, opened) = open(dir.path(), &mute, url).await?;
-    assert_eq!(printed, format!("Opening {url}\n"));
-    assert_eq!(opened, format!("{url} BROWSER=unset\n"));
+    // It takes the connection and never says a word. Windows' pipe needs `ot-platform` to serve it.
+    #[cfg(unix)]
+    {
+        let mute = dir.path().join("mute.sock");
+        let _listener = std::os::unix::net::UnixListener::bind(&mute)?;
+        let (printed, opened) = open(dir.path(), &mute, url).await?;
+        assert_eq!(printed, format!("Opening {url}\n"));
+        assert_eq!(opened, format!("{url} BROWSER=unset\n"));
+    }
     Ok(())
 }

@@ -1286,7 +1286,7 @@ pub(crate) async fn thread_root(
         .resolve_worktree_settings(Some(first), ProjectWorktreeDefaults::default(), defaults)
         .await?
         .settings;
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = ot_platform::home_dir();
     Ok(match settings.location.as_deref().map(str::trim) {
         Some(location) if !location.is_empty() => expand_home(location, home.as_deref()),
         _ => fallback.to_path_buf(),

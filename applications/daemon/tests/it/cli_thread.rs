@@ -2,7 +2,6 @@
 //! `otd`, whose agent CLI is a stand-in, checking output and exit codes.
 
 use crate::common;
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -21,7 +20,7 @@ const FAST: Timing = Timing {
 async fn registered_repo(otd: &Daemon, parent: &Path) -> anyhow::Result<PathBuf> {
     let dir = parent.join("work");
     std::fs::create_dir_all(&dir)?;
-    let dir = std::fs::canonicalize(&dir)?;
+    let dir = ot_platform::files::canonicalize(&dir)?;
     for args in [
         &["init", "-q", "-b", "main"][..],
         &["commit", "-q", "--allow-empty", "-m", "a"][..],
@@ -65,7 +64,7 @@ fn slow_agent(dir: &Path, seconds: u32) -> anyhow::Result<PathBuf> {
             "#!/bin/sh\ncase \"$*\" in *--version*) echo '2.0.0 (Claude Code)';; *) sleep {seconds};; esac\n"
         ),
     )?;
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
+    ot_platform::files::set_mode(&path, 0o755)?;
     Ok(path)
 }
 

@@ -491,6 +491,8 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
 - `snap-shot`: Take SnapShot (`takesnapshot`, after `snapshots:on`) with a made-up window (`OT_APP_SNAP_SHOTS=sample`):
   two from the Plans list, both in one new thread, one in the thread on screen, one with the daemon stopped, whose
   failed upload is retried once it is back (`windowretry`), then the command in ⌘K.
+- `windows-look`: what the app offers and says on Windows, seen on a Mac (`OT_APP_LOOK=windows`, which a debug build reads;
+  `linux` too): the sidebar's shortcuts and Settings without what only macOS has. The window and its menus stay macOS's.
 - `snap-shot-settings`: Settings › SnapShots with a made-up engine that allows nothing yet (`OT_APP_SNAP_SHOTS=asking`):
   off, turned on with Screen Recording missing (`snapshot:<enabled|text|sound|flash|animation|ask|reset-ask|record|reset|test>`
   presses that control), ready after Reset and ask and Accessibility's Ask for access, then the recorder with chords

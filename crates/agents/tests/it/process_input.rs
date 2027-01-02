@@ -70,7 +70,7 @@ impl AgentDriver for Sh {
 
 fn sh(script: &str) -> CommandSpec {
     CommandSpec {
-        program: "/bin/sh".into(),
+        program: ot_platform::shell::sh_here().into(),
         args: vec!["-c".into(), script.into()],
         cwd: None,
         env: Vec::new(),
@@ -185,7 +185,7 @@ async fn an_agent_cli_runs_nicer_than_its_runner() -> anyhow::Result<()> {
     let ours = numbers(&String::from_utf8(ours.stdout)?)?;
     let dir = tempfile::tempdir()?;
     let spec = ot_agents::CommandSpec {
-        program: "/bin/sh".into(),
+        program: ot_platform::shell::sh_here().into(),
         args: vec!["-c".into(), format!("{{ {report}; }} > out").into()],
         cwd: Some(dir.path().to_owned()),
         env: Vec::new(),

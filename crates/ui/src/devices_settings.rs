@@ -7,7 +7,7 @@ use ot_app_core::devices_settings::{
     DeviceMachineVersionsView, DeviceSourceTestView, DeviceSourcesInput, DeviceSourcesView,
     DeviceVersionsInput, DeviceVersionsView, DevicesSettingsInput, DevicesSettingsView,
 };
-use ot_app_core::{Intent, Tone};
+use ot_app_core::{Intent, SettingsPage, Tone};
 
 use crate::common::{Banner, Pill, send};
 use crate::settings_rows::{PillRow, PlainRow, RowButton, RowButtonKind, SettingsSection};
@@ -236,7 +236,7 @@ pub(crate) fn DevicesSettingsPage(view: DevicesSettingsView) -> Element {
                     onclick: |()| devices(DevicesSettingsInput::CheckAgain),
                 }
             },
-            for row in view.kinds.iter() {
+            for row in view.kinds.iter().filter(|row| crate::os_words::has_setting(SettingsPage::Devices, &row.label)) {
                 PillRow {
                     key: "{row.id}",
                     id: row.id.clone(),

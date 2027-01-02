@@ -22,7 +22,7 @@ fn skill(dir: &Path, folder: &str, body: &str) -> anyhow::Result<()> {
 #[tokio::test]
 async fn lists_the_drivers_skills_with_the_checkout_winning() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
-    let root = std::fs::canonicalize(dir.path())?;
+    let root = ot_platform::files::canonicalize(dir.path())?;
     let (data, repo_dir, home) = (root.join("data"), root.join("repo"), root.join("home"));
     std::fs::create_dir_all(&data)?;
     skill(
@@ -47,7 +47,7 @@ async fn lists_the_drivers_skills_with_the_checkout_winning() -> anyhow::Result<
         "---\nname: deploy\ndescription: Ship it\n---\n",
     )?;
 
-    let otd = Daemon::start_with_env(&data, FAST, &[], &[("HOME", &home)]).await?;
+    let otd = Daemon::start_with_env(&data, FAST, &[], &[(ot_platform::HOME_VAR, &home)]).await?;
     let client = otd.unix().await?;
     let repo = client
         .repository_register(NewRepository {

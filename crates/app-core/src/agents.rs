@@ -148,7 +148,7 @@ pub struct AgentPathNoteView {
 #[must_use]
 pub fn path_note(path: &PathInfo) -> Option<AgentPathNoteView> {
     let source = match path.source {
-        PathSource::Inherited | PathSource::LoginShell => return None,
+        PathSource::Inherited | PathSource::LoginShell | PathSource::System => return None,
         PathSource::LastGood => "the PATH your shell gave last time (last_good)",
         PathSource::Static => "a fallback PATH (static)",
     };

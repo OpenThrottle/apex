@@ -129,7 +129,7 @@ pub struct ConversationSnapshot {
 }
 
 /// The longest tool input or output a view carries.
-/// One constant with find's (`ot_domain::FIND_TOOL_TEXT_MAX`): what a step's detail shows is what
+/// One constant with find's (`ot_api::domain::FIND_TOOL_TEXT_MAX`): what a step's detail shows is what
 /// find can match, so the daemon's count and the app's highlights agree.
 const TOOL_TEXT_MAX: usize = ot_client::domain::FIND_TOOL_TEXT_MAX;
 /// The longest one-line summary of a tool call.
@@ -6214,9 +6214,14 @@ pub(crate) fn permission_summary(
 
 /// `path` without the leading `base` folder, when it is inside it.
 fn relative_to(path: &str, base: Option<&str>) -> String {
-    base.map(|b| b.trim_end_matches('/'))
+    let (slashed, base) = (
+        ot_api::domain::slashed(path),
+        base.map(ot_api::domain::slashed),
+    );
+    base.as_deref()
+        .map(|b| b.trim_end_matches('/'))
         .filter(|b| !b.is_empty())
-        .and_then(|b| path.strip_prefix(b))
+        .and_then(|b| slashed.strip_prefix(b))
         .and_then(|rest| rest.strip_prefix('/'))
         .filter(|rest| !rest.is_empty())
         .unwrap_or(path)

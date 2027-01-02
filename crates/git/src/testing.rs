@@ -28,6 +28,8 @@ pub(crate) fn repo() -> tempfile::TempDir {
     sh(dir.path(), &["config", "user.name", "t"]);
     sh(dir.path(), &["config", "user.email", "t@example.com"]);
     sh(dir.path(), &["config", "commit.gpgsign", "false"]);
+    // Git for Windows sets it, and a test says which line ends it expects.
+    sh(dir.path(), &["config", "core.autocrlf", "false"]);
     write(dir.path(), "a", "a\n");
     sh(dir.path(), &["add", "--", "a"]);
     sh(dir.path(), &["commit", "-q", "-m", "a"]);

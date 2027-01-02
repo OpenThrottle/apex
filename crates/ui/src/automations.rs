@@ -237,7 +237,7 @@ pub fn AutomationListScreen(view: AutomationsView) -> Element {
                             "{confirm.confirm_label}"
                         }
                     },
-                    p { class: "para", "{confirm.message}" }
+                    p { class: "para", {crate::os_words::words(&confirm.message)} }
                 }
             }
         }
@@ -324,7 +324,7 @@ pub(crate) fn EmptyState(
                 h3 { class: "sched-empty-title small", {heading} }
             }
             if !message.is_empty() {
-                p { class: "sched-empty-text", "{message}" }
+                p { class: "sched-empty-text", {crate::os_words::words(&message)} }
             }
             if !actions.is_empty() {
                 div { class: "sched-empty-actions",

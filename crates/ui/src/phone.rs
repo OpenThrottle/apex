@@ -27,7 +27,7 @@ pub fn PhoneAccessSection(view: PhoneAccessView) -> Element {
                 label: "Let phones reach this Mac".to_owned(),
                 description: view.explanation.clone(),
                 div { class: "ws-inline",
-                    span { class: "ws-unit", "{view.status}" }
+                    span { class: "ws-unit", {crate::os_words::words(&view.status)} }
                     Pill {
                         label: if enabled { "On".to_owned() } else { "Off".to_owned() },
                         tone: if enabled { status_tone } else { Tone::Neutral },
@@ -49,11 +49,11 @@ pub fn PhoneAccessSection(view: PhoneAccessView) -> Element {
             }
             if let Some(error) = &view.error {
                 div { class: "ws-note", role: "alert",
-                    span { class: "ws-error", "{error}" }
+                    span { class: "ws-error", {crate::os_words::words(&error)} }
                 }
             }
             if let Some(notice) = &view.notice {
-                div { class: "ws-note", role: "status", "{notice}" }
+                div { class: "ws-note", role: "status", {crate::os_words::words(&notice)} }
             }
             if let Some(tailscale) = &view.tailscale {
                 PlainRow {
@@ -164,7 +164,7 @@ pub fn RelaySection(view: RelayView) -> Element {
                 label: "Use a relay".to_owned(),
                 description: view.explanation.clone(),
                 div { class: "ws-inline",
-                    span { class: "ws-unit", "{view.status}" }
+                    span { class: "ws-unit", {crate::os_words::words(&view.status)} }
                     Pill {
                         label: if enabled { "On".to_owned() } else { "Off".to_owned() },
                         tone: if enabled { view.tone } else { Tone::Neutral },
@@ -186,11 +186,11 @@ pub fn RelaySection(view: RelayView) -> Element {
             }
             if let Some(error) = &view.error {
                 div { class: "ws-note", role: "alert",
-                    span { class: "ws-error", "{error}" }
+                    span { class: "ws-error", {crate::os_words::words(&error)} }
                 }
             }
             if let Some(notice) = &view.notice {
-                div { class: "ws-note", role: "status", "{notice}" }
+                div { class: "ws-note", role: "status", {crate::os_words::words(&notice)} }
             }
             PlainRow {
                 id: "relay-url",

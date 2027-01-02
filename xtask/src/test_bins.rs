@@ -224,7 +224,7 @@ mod tests {
     fn a_file_outside_a_binarys_closure_does_not_make_it_stale() -> anyhow::Result<()> {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let metadata = crate::workspace::metadata(&root)?;
-        let root = root.canonicalize()?;
+        let root = ot_platform::files::canonicalize(&root)?;
         let ot = super::closure_dirs(&metadata, "ot")?;
         let otd = super::closure_dirs(&metadata, "otd")?;
         let dir = |name: &str| root.join("crates").join(name);

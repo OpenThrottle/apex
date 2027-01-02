@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use ot_api::domain::RepositoryId;
+use ot_api::domain::{RepositoryId, stored_path};
 use ot_api::{ApiError, DirectoryEntry, DirectoryListing, LIST_DIRECTORIES_MAX};
 use ot_store::Store;
 
@@ -20,9 +20,7 @@ type Result<T> = std::result::Result<T, jsonrpsee::types::ErrorObjectOwned>;
 
 /// The host's home folder from `HOME`, when it is set and absolute.
 fn home_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .filter(|home| home.is_absolute())
+    ot_platform::home_dir().filter(|home| home.is_absolute())
 }
 
 /// List the child directories of `path` (the home folder when `None`).
@@ -58,7 +56,7 @@ fn list_blocking(
     requested: &Path,
     registered: &HashMap<String, RepositoryId>,
 ) -> Result<DirectoryListing> {
-    let dir = std::fs::canonicalize(requested).map_err(|err| {
+    let dir = ot_platform::files::canonicalize(requested).map_err(|err| {
         ApiError::Invalid(format!("{} cannot be used: {err}", requested.display()))
     })?;
     let read = std::fs::read_dir(&dir).map_err(|err| {
@@ -132,11 +130,11 @@ fn entry(
         }
     }
     let real = if is_symlink {
-        std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone())
+        ot_platform::files::canonicalize(&path).unwrap_or_else(|_| path.clone())
     } else {
         path
     };
-    out.registered_repository_id = registered.get(real.to_string_lossy().as_ref()).copied();
+    out.registered_repository_id = registered.get(&stored_path(&real)).copied();
     out
 }
 

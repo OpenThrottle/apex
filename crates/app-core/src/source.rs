@@ -207,9 +207,8 @@ fn private_file(path: &Path) -> std::io::Result<std::fs::File> {
 /// The permission bits of `path` that other users could use, if the platform has them.
 #[cfg(unix)]
 fn others_can_read(path: &Path, meta: &std::fs::Metadata) -> Option<u32> {
-    use std::os::unix::fs::PermissionsExt as _;
     let _ = path;
-    let mode = meta.permissions().mode() & 0o777;
+    let mode = ot_platform::files::mode(meta)?;
     (mode & 0o077 != 0).then_some(mode)
 }
 
@@ -397,8 +396,6 @@ pub fn source_from_env_with(
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
-    #[cfg(unix)]
-    use std::os::unix::fs::PermissionsExt as _;
 
     use super::*;
 
@@ -461,22 +458,17 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
     #[test]
     fn remote_connects_with_the_stored_credentials() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("sub/remote.json");
         save_credentials(&path, &credentials())?;
+        // Windows has access lists instead (docs/windows.md).
+        let mode = |path: &Path| std::fs::metadata(path).map(|m| ot_platform::files::mode(&m));
+        assert_eq!(mode(&path)?, cfg!(unix).then_some(0o600));
         assert_eq!(
-            std::fs::metadata(&path)?.permissions().mode() & 0o777,
-            0o600
-        );
-        assert_eq!(
-            std::fs::metadata(path.parent().unwrap_or(dir.path()))?
-                .permissions()
-                .mode()
-                & 0o777,
-            0o700
+            mode(path.parent().unwrap_or(dir.path()))?,
+            cfg!(unix).then_some(0o700)
         );
         assert_eq!(load_credentials(&path)?, credentials());
 
@@ -533,16 +525,16 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("remote.json");
         save_credentials(&path, &credentials())?;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644))?;
+        ot_platform::files::set_mode(&path, 0o644)?;
         let err = load_credentials(&path)
             .err()
             .map(|e| e.0)
             .unwrap_or_default();
         assert!(err.contains("chmod 600"), "{err}");
         assert!(!err.contains(&credentials().token));
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+        ot_platform::files::set_mode(&path, 0o600)?;
         std::fs::write(&path, "{\"token\":\"x\"}")?;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+        ot_platform::files::set_mode(&path, 0o600)?;
         assert!(
             load_credentials(&path).is_err(),
             "an incomplete file is refused"
@@ -695,10 +687,9 @@ mod tests {
         assert_eq!(load_credentials(&path).unwrap(), credentials());
         save_credentials(&path, &credentials()).unwrap();
         assert_eq!(saved_source(&path).as_deref(), Some("daemon"));
-        #[cfg(unix)]
         assert_eq!(
-            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-            0o600
+            ot_platform::files::mode(&std::fs::metadata(&path).unwrap()),
+            cfg!(unix).then_some(0o600)
         );
     }
 }

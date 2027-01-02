@@ -126,7 +126,7 @@ mod tests {
             id: CheckoutId::new_v7(),
             repository_id: RepositoryId::new_v7(),
             kind,
-            path: "/work/app/.wt/feat".to_owned(),
+            path: ot_platform::abs!("/work/app/.wt/feat").to_owned(),
             branch: None,
             display_name: "feat".to_owned(),
             foreign_skill_injection_enabled: false,

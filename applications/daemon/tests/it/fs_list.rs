@@ -1,6 +1,5 @@
 //! `fs.listDirectories` through a real `otd`, on a temporary folder tree.
 
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -19,7 +18,7 @@ fn path_str(path: &Path) -> String {
 /// A canonical temp tree (macOS temp dirs are symlinks) holding `data` for the daemon and
 /// `tree` to browse.
 fn layout(dir: &Path) -> anyhow::Result<(PathBuf, PathBuf)> {
-    let dir = std::fs::canonicalize(dir)?;
+    let dir = ot_platform::files::canonicalize(dir)?;
     let data = dir.join("data");
     let tree = dir.join("tree");
     std::fs::create_dir_all(&data)?;
@@ -39,7 +38,7 @@ fn git(dir: &Path, args: &[&str]) {
 }
 
 async fn daemon(data: &Path, home: &Path) -> anyhow::Result<Daemon> {
-    Daemon::start_with_env(data, FAST, &[], &[("HOME", home)]).await
+    Daemon::start_with_env(data, FAST, &[], &[(ot_platform::HOME_VAR, home)]).await
 }
 
 #[tokio::test]
@@ -63,6 +62,7 @@ async fn no_path_starts_at_the_home_folder() -> anyhow::Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn children_are_sorted_flagged_and_directories_only() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
@@ -174,7 +174,7 @@ async fn an_unreadable_child_is_an_error_entry_not_a_failure() -> anyhow::Result
     std::fs::create_dir(tree.join("open"))?;
     let locked = tree.join("locked");
     std::fs::create_dir(&locked)?;
-    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000))?;
+    ot_platform::files::set_mode(&locked, 0o000)?;
     // root reads anything: nothing to test.
     let skip = std::fs::read_dir(&locked).is_ok();
     let result = async {
@@ -197,7 +197,7 @@ async fn an_unreadable_child_is_an_error_entry_not_a_failure() -> anyhow::Result
     }
     .await;
     // Let the temp dir clean up.
-    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755))?;
+    ot_platform::files::set_mode(&locked, 0o755)?;
     result
 }
 

@@ -56,7 +56,7 @@ impl FolderSecrets {
 
 /// `path` with symbolic links resolved, or made absolute when it does not exist.
 fn real(path: &Path) -> PathBuf {
-    std::fs::canonicalize(path)
+    ot_platform::files::canonicalize(path)
         .or_else(|_| std::path::absolute(path))
         .unwrap_or_else(|_| path.to_owned())
 }
@@ -70,14 +70,18 @@ mod tests {
         let home = tempfile::tempdir()?;
         let default = home.path().join("apex");
         let other = home.path().join("other");
-        let link = home.path().join("link");
         std::fs::create_dir(&default)?;
         std::fs::create_dir(&other)?;
-        std::os::unix::fs::symlink(&default, &link)?;
         let name = |dir: &Path| FolderSecrets::new(&dir.join("otd.db"), Some(&default)).name("a/b");
 
         assert_eq!(name(&default), "a/b");
-        assert_eq!(name(&link), "a/b", "the same folder by another path");
+        // Making a link needs rights on Windows that not every account has.
+        #[cfg(unix)]
+        {
+            let link = home.path().join("link");
+            std::os::unix::fs::symlink(&default, &link)?;
+            assert_eq!(name(&link), "a/b", "the same folder by another path");
+        }
         assert_ne!(name(&other), "a/b");
         assert_eq!(name(&other), name(&other), "the same on every start");
         assert_ne!(name(&other), name(home.path()));

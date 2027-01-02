@@ -188,6 +188,23 @@ impl ClaudeDriver {
         args
     }
 
+    /// On Windows, the variables that make its commands run in Git's bash and nowhere else: a
+    /// permission rule for a command (`Bash(git log *)`) says nothing about its PowerShell tool.
+    fn windows_shell() -> Vec<(OsString, OsString)> {
+        if !cfg!(windows) {
+            return Vec::new();
+        }
+        let mut env = vec![("CLAUDE_CODE_USE_POWERSHELL_TOOL".into(), "0".into())];
+        let path = crate::search_path::current();
+        if let Ok(sh) = ot_platform::shell::sh(path.as_deref()) {
+            let bash = sh.with_file_name("bash.exe");
+            if bash.is_file() {
+                env.push(("CLAUDE_CODE_GIT_BASH_PATH".into(), bash.into()));
+            }
+        }
+        env
+    }
+
     /// The prompt the CLI is given: [`RunRequest::prompt`], after an "Attached images" preamble
     /// listing the images' absolute paths when the turn sent any (as v1 did). The agent opens
     /// each with its Read tool; the bytes are never inlined.
@@ -464,7 +481,7 @@ impl AgentDriver for ClaudeDriver {
                 .map(OsString::from)
                 .collect(),
             cwd: request.cwd.clone(),
-            env: Vec::new(),
+            env: Self::windows_shell(),
         })
     }
 

@@ -249,7 +249,7 @@ fn a_run_gets_its_servers_and_no_secret_is_written() -> anyhow::Result<()> {
         serde_json::from_str::<Value>(&std::fs::read_to_string(&path)?)?,
         json!({"mcpServers": {
             "plain": {"type": "stdio", "command": "uvx", "args": ["a b"], "env": {"A": "b"}},
-            "held": {"type": "stdio", "command": "/bin/sh", "args": [
+            "held": {"type": "stdio", "command": ot_platform::shell::sh_here(), "args": [
                 "-c", r#"export KEY='Bearer '"${OT_MCP_HELD_KEY}"''; exec 'uvx' 'a b'"#,
             ]},
             "open": {
@@ -303,10 +303,10 @@ fn the_settings_are_where_cline_looks() {
             let (_, value) = vars.iter().find(|(key, _)| *key == name)?;
             Some((*value).into())
         })
-        .map(|path| path.to_string_lossy().into_owned())
+        .map(|path| path.to_string_lossy().replace('\\', "/"))
         .unwrap_or_default()
     };
-    let home = ("HOME", "/h");
+    let home = (ot_platform::HOME_VAR, "/h");
     assert_eq!(path(&[home]), "/h/.cline/data/settings/providers.json");
     assert_eq!(
         path(&[home, ("CLINE_DIR", "/c")]),

@@ -143,7 +143,7 @@ fn target(written: &str, cwd: Option<&Path>) -> Target {
             .ok()
             .and_then(|url| url.to_file_path().ok())
         {
-            Some(path) => Target::Local(std::fs::canonicalize(&path).unwrap_or(path)),
+            Some(path) => Target::Local(ot_platform::files::canonicalize(&path).unwrap_or(path)),
             None => Target::Fail("is not a file URL naming a local path".to_owned()),
         };
     }
@@ -163,7 +163,7 @@ fn target(written: &str, cwd: Option<&Path>) -> Target {
         );
     };
     if raw.exists() {
-        return Target::Local(std::fs::canonicalize(&raw).unwrap_or(raw));
+        return Target::Local(ot_platform::files::canonicalize(&raw).unwrap_or(raw));
     }
     // Read as a relative URL instead: percent-escapes decoded, `?query` and `#fragment` dropped.
     let base = match cwd {
@@ -173,7 +173,7 @@ fn target(written: &str, cwd: Option<&Path>) -> Target {
     let as_url = base
         .and_then(|base| base.join(&value).ok())
         .and_then(|url| url.to_file_path().ok())
-        .and_then(|path| std::fs::canonicalize(path).ok());
+        .and_then(|path| ot_platform::files::canonicalize(path).ok());
     Target::Local(as_url.unwrap_or(raw))
 }
 

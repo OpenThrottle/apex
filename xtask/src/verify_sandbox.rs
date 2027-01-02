@@ -21,7 +21,6 @@ use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
-use std::time::Duration;
 
 use anyhow::{Context, bail};
 
@@ -98,8 +97,11 @@ pub(crate) struct Sandbox {
 /// One JSON-RPC call to the daemon on `socket`, and its raw answer. `otd` takes only WebSockets, and
 /// xtask has no client of it, so this is the handshake, one masked text frame and one frame back:
 /// enough for a short call that is answered at once.
+#[cfg(unix)]
 fn rpc(socket: &Path, request: &str) -> anyhow::Result<String> {
     use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+    use std::time::Duration;
+
     let len = u16::try_from(request.len()).context("a request too long for one short frame")?;
     let mut stream =
         std::os::unix::net::UnixStream::connect(socket).context("connecting to otd")?;
@@ -140,6 +142,12 @@ fn rpc(socket: &Path, request: &str) -> anyhow::Result<String> {
     let mut answer = vec![0; len];
     reader.read_exact(&mut answer)?;
     Ok(String::from_utf8_lossy(&answer).into_owned())
+}
+
+/// The sandbox runs on a Mac; there is no sandbox to call here.
+#[cfg(not(unix))]
+fn rpc(_socket: &Path, _request: &str) -> anyhow::Result<String> {
+    anyhow::bail!("verify-app calls otd over a Unix socket, which this system does not have")
 }
 
 /// A change to what the sandbox's `otd` publishes.
@@ -621,7 +629,7 @@ fn session_sources(home: &Path, dir: &Path, fixture: &Path) -> anyhow::Result<()
         .context("reading the clock")?
         .as_secs() as i64;
     let day = 86_400;
-    let fixture = fixture.canonicalize().context("the fixture repository")?;
+    let fixture = ot_platform::files::canonicalize(fixture).context("the fixture repository")?;
     let fresh = dir.join("fresh-repo");
     let older = dir.join("older-repo");
     let scratch = dir.join("scratch-notes");
@@ -629,9 +637,9 @@ fn session_sources(home: &Path, dir: &Path, fixture: &Path) -> anyhow::Result<()
     git_folder(&older)?;
     fs::create_dir_all(&scratch)?;
     let (fresh, older, scratch) = (
-        fresh.canonicalize()?,
-        older.canonicalize()?,
-        scratch.canonicalize()?,
+        ot_platform::files::canonicalize(&fresh)?,
+        ot_platform::files::canonicalize(&older)?,
+        ot_platform::files::canonicalize(&scratch)?,
     );
     let gone = PathBuf::from("/tmp/ot-verify-gone/old-project");
     let projects = home.join(".claude/projects");

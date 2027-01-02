@@ -72,7 +72,7 @@ impl Service {
             .into_iter()
             .map(|skill| skill.name.to_string())
             .collect();
-        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let home = ot_platform::home_dir();
         let mut skills =
             tokio::task::spawn_blocking(move || driver_skills(folders, &roots, home.as_deref()))
                 .await
@@ -91,7 +91,7 @@ impl Service {
         slug: String,
     ) -> RpcResult<String> {
         let (folders, roots, _) = self.skill_roots(checkout_ids, &driver).await?;
-        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let home = ot_platform::home_dir();
         tokio::task::spawn_blocking(move || {
             driver_skill_body(folders, &roots, home.as_deref(), &slug)
         })
@@ -134,7 +134,7 @@ impl Service {
             .list_skill_visibility()
             .await
             .map_err(store_error)?;
-        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let home = ot_platform::home_dir();
         let skills =
             tokio::task::spawn_blocking(move || catalog(&primaries, home.as_deref(), &visibility))
                 .await
@@ -154,7 +154,7 @@ impl Service {
         file: Option<String>,
     ) -> RpcResult<SkillFileComparison> {
         let primaries = self.primary_checkouts().await?;
-        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let home = ot_platform::home_dir();
         let file = file.unwrap_or_else(|| SKILL_FILE.to_owned());
         tokio::task::spawn_blocking(move || {
             let copies = find_copies(&primaries, home.as_deref())
@@ -207,7 +207,7 @@ impl Service {
             .into_iter()
             .find(|checkout| checkout.kind == CheckoutKind::Primary)
             .map(|checkout| PathBuf::from(checkout.path));
-        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let home = ot_platform::home_dir();
         tokio::task::spawn_blocking(move || discover(primary.as_deref(), home.as_deref()))
             .await
             .map_err(|err| ApiError::Internal(err.to_string()).into())
@@ -336,7 +336,7 @@ fn catalog_skill(
         }
         let folder = Path::new(&skill.path);
         let (files, truncated) =
-            list_files(&folder.canonicalize().unwrap_or_else(|_| folder.into()));
+            list_files(&ot_platform::files::canonicalize(folder).unwrap_or_else(|_| folder.into()));
         copies.push(SkillCopy {
             source: skill.source,
             repository_id,
@@ -612,13 +612,13 @@ fn plugins(primary: Option<&Path>, home: Option<&Path>) -> Vec<(String, PathBuf)
         return Vec::new();
     };
     let settings = read(home.join(".claude/settings.json"));
-    let primary_canonical = primary.and_then(|path| path.canonicalize().ok());
+    let primary_canonical = primary.and_then(|path| ot_platform::files::canonicalize(path).ok());
     let same_project = |project: &str| {
         let project = Path::new(project);
         primary.is_some_and(|primary| project == primary)
-            || primary_canonical
-                .as_ref()
-                .is_some_and(|primary| project.canonicalize().ok().as_ref() == Some(primary))
+            || primary_canonical.as_ref().is_some_and(|primary| {
+                ot_platform::files::canonicalize(project).ok().as_ref() == Some(primary)
+            })
     };
     let Some(plugins) = index.get("plugins").and_then(|v| v.as_object()) else {
         return Vec::new();
@@ -674,7 +674,8 @@ fn scan(
     dirs.sort();
     for dir in dirs {
         let skill_file = dir.join(SKILL_FILE);
-        let (Ok(canonical), true) = (dir.canonicalize(), skill_file.is_file()) else {
+        let (Ok(canonical), true) = (ot_platform::files::canonicalize(&dir), skill_file.is_file())
+        else {
             continue;
         };
         if !canonical.is_dir() || !seen.insert(canonical) {
@@ -812,8 +813,7 @@ pub(crate) fn read_skill(folder: &Path, file: &str) -> Result<SkillFolder, ApiEr
 /// The canonical paths of a skill's `folder` and of `file` (relative) in it, refusing a file
 /// outside the folder.
 pub(crate) fn resolve_file(folder: &Path, file: &str) -> Result<(PathBuf, PathBuf), ApiError> {
-    let root = folder
-        .canonicalize()
+    let root = ot_platform::files::canonicalize(folder)
         .map_err(|err| ApiError::NotFound(format!("skill folder {}: {err}", folder.display())))?;
     let relative = Path::new(file);
     if file.is_empty()
@@ -825,9 +825,7 @@ pub(crate) fn resolve_file(folder: &Path, file: &str) -> Result<(PathBuf, PathBu
             "`{file}` is not a path inside the skill folder"
         )));
     }
-    let target = root
-        .join(relative)
-        .canonicalize()
+    let target = ot_platform::files::canonicalize(root.join(relative))
         .map_err(|_| ApiError::NotFound(format!("file {file}")))?;
     if !target.starts_with(&root) {
         return Err(ApiError::Invalid(format!(
@@ -1033,17 +1031,18 @@ mod tests {
 
     fn fixture() -> Fixture {
         let dir = tempfile::tempdir().expect("tempdir");
-        let root = dir.path().canonicalize().expect("canonical");
+        let root = ot_platform::files::canonicalize(dir.path()).expect("canonical");
         let (repo, home) = (root.join("repo"), root.join("home"));
         skill(
             &repo.join(".agents/skills"),
             "loop",
             "---\nname: ot-loop\ndescription: >\n  Drive a plan\n  to a PR.\n---\n# Loop\n",
         );
-        std::os::unix::fs::symlink(repo.join(".agents/skills/loop"), {
-            fs::create_dir_all(repo.join(".claude/skills")).expect("mkdir");
-            repo.join(".claude/skills/loop")
-        })
+        fs::create_dir_all(repo.join(".claude/skills")).expect("mkdir");
+        ot_platform::files::link_folder(
+            &repo.join(".agents/skills/loop"),
+            &repo.join(".claude/skills/loop"),
+        )
         .expect("symlink");
         skill(
             &repo.join(".claude/skills"),
@@ -1085,7 +1084,7 @@ mod tests {
             serde_json::json!({"version": 2, "plugins": {
                 "docs@market": [{"scope": "user", "installPath": install}],
                 "off@market": [{"scope": "user", "installPath": off}],
-                "other@market": [{"scope": "project", "projectPath": "/somewhere/else", "installPath": other}],
+                "other@market": [{"scope": "project", "projectPath": ot_platform::abs!("/somewhere/else"), "installPath": other}],
             }})
             .to_string(),
         )
@@ -1134,9 +1133,10 @@ mod tests {
     fn a_project_plugin_applies_to_its_project_only() {
         let f = fixture();
         let index = f.home.join(".claude/plugins/installed_plugins.json");
-        let text = fs::read_to_string(&index)
-            .expect("read")
-            .replace("/somewhere/else", &f.repo.to_string_lossy());
+        let text = fs::read_to_string(&index).expect("read").replace(
+            ot_platform::abs!("/somewhere/else"),
+            &f.repo.to_string_lossy(),
+        );
         fs::write(&index, text).expect("write");
         let found = discover(Some(&f.repo), Some(&f.home));
         assert!(found.iter().any(|s| s.name == "other:elsewhere"));
@@ -1187,6 +1187,7 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(unix)]
     #[test]
     fn refuses_parent_paths_and_symlinks_out_of_the_folder() {
         let f = fixture();

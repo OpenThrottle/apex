@@ -47,7 +47,10 @@ pub(crate) async fn unusable(snapshot: &Snapshot, mode: Checkouts) -> anyhow::Re
     let git = Git::new("git");
     let cancel = CancellationToken::new();
     for checkout in &snapshot.checkouts {
-        if checkout.deleted || checkout.kind != "primary" || !checkout.path.starts_with('/') {
+        if checkout.deleted
+            || checkout.kind != "primary"
+            || !Path::new(&checkout.path).is_absolute()
+        {
             continue;
         }
         let remote = snapshot

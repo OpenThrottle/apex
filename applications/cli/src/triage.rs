@@ -88,7 +88,9 @@ pub(crate) fn run(args: &Args) -> anyhow::Result<()> {
         .map(triage_agent::choose)
         .transpose()?;
     let socket = args.at.socket()?;
-    let home = std::env::var("HOME").unwrap_or_default();
+    let home = ot_platform::home_dir()
+        .map(|home| home.display().to_string())
+        .unwrap_or_default();
     let summary = args
         .summary
         .as_deref()
@@ -164,8 +166,9 @@ pub(crate) fn run(args: &Args) -> anyhow::Result<()> {
         );
         let prompt = triage_agent::prompt(&summary, &home);
         let model = args.model.as_deref();
-        let err = triage_agent::start(cli, program.as_os_str(), &folder, model, &prompt);
-        return Err(err).with_context(|| format!("starting {}", program.display()));
+        let code = triage_agent::start(cli, program.as_os_str(), &folder, model, &prompt)
+            .with_context(|| format!("starting {}", program.display()))?;
+        std::process::exit(code);
     }
 
     let input = draft_input(&doctor, log.as_ref().map(|log| log.tail.as_str()));

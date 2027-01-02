@@ -157,7 +157,7 @@ pub struct HermesDriver {
 impl Default for HermesDriver {
     fn default() -> Self {
         let var = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
-        let home = var("HOME").map(PathBuf::from);
+        let home = ot_platform::home_dir();
         Self {
             program: BINARY.program(),
             sandbox: Some(PathBuf::from(guard::SANDBOX_EXEC)).filter(|path| path.is_file()),

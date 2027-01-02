@@ -182,13 +182,13 @@ impl AgentDriver for ReplayDriver {
         std::fs::write(&out, script.lines.join("\n") + "\n").map_err(|e| e.to_string())?;
         let tail = if script.hang { "exec sleep 30" } else { "true" };
         let shell = format!(
-            "echo $$ > '{pid}'; sleep {delay}; cat '{out}'; {tail}",
+            "cat /proc/$$/winpid > '{pid}' 2>/dev/null || echo $$ > '{pid}'; sleep {delay}; cat '{out}'; {tail}",
             pid = self.pid_file(run).display(),
             delay = script.delay.as_secs_f64(),
             out = out.display(),
         );
         Ok(CommandSpec {
-            program: "/bin/sh".into(),
+            program: ot_platform::shell::sh_here().into(),
             args: vec!["-c".into(), shell.into()],
             cwd: None,
             env: Vec::new(),
@@ -296,7 +296,7 @@ impl AgentDriver for StubDriver {
             None => (output, "printf '%s\\n' \"$0\""),
         };
         Ok(CommandSpec {
-            program: "/bin/sh".into(),
+            program: ot_platform::shell::sh_here().into(),
             args: vec!["-c".into(), script.into(), output.into()],
             cwd: None,
             env: Vec::new(),
@@ -501,7 +501,7 @@ impl AgentDriver for PromptDriver {
         }
         script.push_str("echo done");
         Ok(CommandSpec {
-            program: "/bin/sh".into(),
+            program: ot_platform::shell::sh_here().into(),
             args: vec!["-c".into(), script.into()],
             cwd: None,
             env: Vec::new(),
@@ -983,7 +983,11 @@ impl Harness {
     }
 }
 
+/// Whether the process still runs; one that ended and is not reaped yet does not.
 fn alive(pid: &str) -> anyhow::Result<bool> {
+    if cfg!(windows) {
+        return Ok(ot_platform::process::is_running(pid.parse()?));
+    }
     let out = Command::new("ps")
         .args(["-o", "stat=", "-p", pid])
         .output()?;
@@ -1650,7 +1654,7 @@ impl Harness {
 async fn the_browser_server_runs_only_in_a_chat_with_the_browser_on() -> anyhow::Result<()> {
     let mut h = Harness::new(Vec::new(), Duration::from_secs(30)).await?;
     h.browser = Some(ot_agents::mcp::BrowserMcp {
-        command: "/bin/sh".into(),
+        command: ot_platform::shell::sh_here(),
         socket: h.dir.path().join("otd.sock"),
     });
     let worker = h.start_worker();
@@ -1697,7 +1701,7 @@ async fn the_browser_server_runs_only_in_a_chat_with_the_browser_on() -> anyhow:
 async fn a_driver_without_mcp_is_handed_no_servers() -> anyhow::Result<()> {
     let mut h = Harness::new(Vec::new(), Duration::from_secs(30)).await?;
     h.browser = Some(ot_agents::mcp::BrowserMcp {
-        command: "/bin/sh".into(),
+        command: ot_platform::shell::sh_here(),
         socket: h.dir.path().join("otd.sock"),
     });
     h.stub = Arc::new(StubDriver {
@@ -1726,7 +1730,7 @@ impl Harness {
     async fn with_devices(scripts: Vec<Script>, allowed: bool) -> anyhow::Result<Self> {
         let mut h = Self::new(scripts, Duration::from_secs(30)).await?;
         h.devices = Some(ot_agents::mcp::DevicesMcp {
-            command: "/bin/sh".into(),
+            command: ot_platform::shell::sh_here(),
             socket: h.dir.path().join("otd.sock"),
             cli: Some("/Applications/Open Throttle/ot".into()),
         });
@@ -2209,8 +2213,12 @@ async fn a_late_subscriber_gets_the_deltas_so_far() -> anyhow::Result<()> {
     let chat = h.chat(ChatAccess::Supervised, Vec::new()).await?;
     let one = h.send(&chat, "go").await?;
 
-    let seen = wait_for_buffer(&h.store, chat.id).await?;
-    assert_eq!(seen, expected);
+    // The deltas arrive one by one.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while wait_for_buffer(&h.store, chat.id).await? != expected {
+        ensure!(Instant::now() < deadline, "not every delta arrived");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     let join = h.store.join_chat(chat.id).await;
     let buffered = join.buffered.context("buffered text")?;
     assert_eq!(buffered.turn_id, one.id);
@@ -2712,8 +2720,10 @@ async fn an_answers_files_reach_the_agent_and_are_not_the_prompts() -> anyhow::R
         .cloned()
         .ok_or_else(|| anyhow::anyhow!("no folder was granted"))?;
     let sent = h.texts(chat.id).await?.join("\n");
-    let image = folder.join("1/shot.png");
-    assert!(sent.contains(&image.display().to_string()), "{sent}");
+    let image = folder.join("1").join("shot.png");
+    // As the JSON it is in writes a path.
+    let image = image.display().to_string().replace('\\', r"\\");
+    assert!(sent.contains(&image), "{sent}");
     assert!(sent.contains("notes.md\\n```md\\nkeep it blue"), "{sent}");
     assert!(sent.ends_with("read=Some(\"pixels\")"), "{sent}");
     assert!(!folder.exists(), "staged files last until the turn ends");
@@ -3093,7 +3103,7 @@ async fn a_delegated_chat_gets_the_core_ot_tools_and_a_thread_gets_every_one() -
 {
     let mut h = Harness::new(Vec::new(), Duration::from_secs(30)).await?;
     h.builtin = Some(ot_agents::mcp::BuiltinMcp {
-        command: "/bin/sh".into(),
+        command: ot_platform::shell::sh_here(),
         socket: h.dir.path().join("otd.sock"),
     });
     let worker = h.start_worker();
@@ -3205,7 +3215,7 @@ async fn the_handoff_points_at_get_chat_only_with_the_chats_toolset() -> anyhow:
     for no_mcp in [false, true] {
         let mut h = Harness::new(Vec::new(), Duration::from_secs(30)).await?;
         h.builtin = Some(ot_agents::mcp::BuiltinMcp {
-            command: "/bin/sh".into(),
+            command: ot_platform::shell::sh_here(),
             socket: h.dir.path().join("otd.sock"),
         });
         h.stub = Arc::new(StubDriver {
@@ -3729,7 +3739,7 @@ impl AgentDriver for SteerDriver {
             _ => "echo done",
         };
         Ok(CommandSpec {
-            program: "/bin/sh".into(),
+            program: ot_platform::shell::sh_here().into(),
             args: vec!["-c".into(), script.into()],
             cwd: None,
             env: Vec::new(),

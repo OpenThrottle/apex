@@ -185,14 +185,15 @@ fn match_folders(scan: &SessionImportScan, folders: &[String]) -> anyhow::Result
     let mut picked = Vec::new();
     for folder in folders {
         let given = std::path::absolute(folder).unwrap_or_else(|_| folder.into());
-        let given = given.canonicalize().unwrap_or(given);
+        let given = ot_platform::files::canonicalize(&given).unwrap_or(given);
         let row = scan
             .rows
             .iter()
             .chain(&scan.missing)
             .find(|row| {
                 let path = Path::new(&row.path);
-                path == given || path.canonicalize().is_ok_and(|real| real == given)
+                std::path::absolute(path).is_ok_and(|path| path == given)
+                    || ot_platform::files::canonicalize(path).is_ok_and(|real| real == given)
             })
             .with_context(|| format!("no sessions found for the folder {folder}"))?;
         if !picked.contains(&row.path) {

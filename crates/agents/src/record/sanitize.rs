@@ -173,7 +173,7 @@ pub struct PathToken {
 fn spellings(path: &Path) -> Vec<String> {
     let mut forms = BTreeSet::new();
     forms.insert(path.to_string_lossy().into_owned());
-    if let Ok(resolved) = path.canonicalize() {
+    if let Ok(resolved) = ot_platform::files::canonicalize(path) {
         forms.insert(resolved.to_string_lossy().into_owned());
     }
     let stripped: Vec<String> = forms
@@ -200,8 +200,8 @@ pub fn host_paths_with(cwd: &Path, extras: &[PathBuf]) -> Vec<PathToken> {
     let mut entries = vec![(cwd.to_path_buf(), "<CWD>")];
     entries.extend(extras.iter().zip(EXTRA).map(|(p, t)| (p.clone(), t)));
     entries.push((std::env::temp_dir(), "<TMP>"));
-    if let Some(home) = std::env::var_os("HOME") {
-        entries.push((home.into(), "<HOME>"));
+    if let Some(home) = ot_platform::home_dir() {
+        entries.push((home, "<HOME>"));
     }
     entries
         .iter()

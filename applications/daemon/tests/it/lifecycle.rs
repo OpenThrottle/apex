@@ -4,12 +4,16 @@
 use crate::common;
 use std::path::PathBuf;
 use std::process::{Command, Output};
+#[cfg(unix)]
 use std::time::Duration;
 
 use crate::common::{Daemon, Timing};
 use anyhow::{Context, ensure};
+use ot_client::OtApiClient;
+#[cfg(unix)]
 use ot_client::domain::{RunStatus, WorkStatus};
-use ot_client::{Base64Bytes, OtApiClient, TerminalStatus};
+#[cfg(unix)]
+use ot_client::{Base64Bytes, TerminalStatus};
 use serde_json::Value;
 
 const TIMING: Timing = Timing {
@@ -41,11 +45,13 @@ async fn info_reports_the_daemon_and_logs_go_to_files() -> anyhow::Result<()> {
     assert_eq!(info.log_dir, Some(logs.display().to_string()));
     assert!(!info.model.present && !info.model.loaded, "{info:?}");
     assert!(info.model.idle_drop_ms > 0);
-    // The account record names a login shell for the user running the tests.
+    // The account record names a login shell for the user running the tests. Windows has none.
     assert!(
-        info.login_shell
-            .as_deref()
-            .is_some_and(|shell| shell.starts_with('/')),
+        cfg!(windows)
+            || info
+                .login_shell
+                .as_deref()
+                .is_some_and(|shell| shell.starts_with('/')),
         "{info:?}"
     );
     // The harness serves TCP, so pairing is on; nobody has paired yet.
@@ -66,18 +72,18 @@ async fn info_reports_the_daemon_and_logs_go_to_files() -> anyhow::Result<()> {
 
 /// A shell named `zsh` that prints a fixed PATH between the sentinels.
 fn fake_zsh(dir: &std::path::Path, path: &str) -> anyhow::Result<PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
     let bin = dir.join("shell").join("zsh");
     std::fs::create_dir_all(bin.parent().context("no parent")?)?;
     std::fs::write(
         &bin,
         format!("#!/bin/sh\nprintf '__OT_PATH_BEGIN__{path}__OT_PATH_END__'\n"),
     )?;
-    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755))?;
+    ot_platform::files::set_mode(&bin, 0o755)?;
     Ok(bin)
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn resolve_path_takes_the_login_shells_path_and_reports_it() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let zsh = fake_zsh(dir.path(), "/login/shell/bin:/usr/bin")?;
@@ -141,8 +147,8 @@ async fn resolve_path_takes_the_login_shells_path_and_reports_it() -> anyhow::Re
 /// The start `otd` gets on every launch but the first (plan 1859ca43): the shell answered before,
 /// so the socket is up at once on that PATH while the shell is still being asked.
 #[tokio::test]
+#[cfg(unix)]
 async fn the_socket_answers_while_a_slow_login_shell_is_still_running() -> anyhow::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
     const SHELL_TAKES: Duration = Duration::from_secs(4);
 
     let dir = tempfile::tempdir()?;
@@ -155,7 +161,7 @@ async fn the_socket_answers_while_a_slow_login_shell_is_still_running() -> anyho
             SHELL_TAKES.as_secs()
         ),
     )?;
-    std::fs::set_permissions(&zsh, std::fs::Permissions::from_mode(0o755))?;
+    ot_platform::files::set_mode(&zsh, 0o755)?;
     std::fs::write(dir.path().join("last-good-path"), "/last/good/bin:/usr/bin")?;
 
     let started = std::time::Instant::now();
@@ -223,6 +229,7 @@ async fn without_resolve_path_the_inherited_path_is_kept() -> anyhow::Result<()>
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn resolve_path_falls_back_to_the_static_path_without_a_usable_shell() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let daemon = Daemon::start_with_env(
@@ -287,12 +294,11 @@ async fn old_log_files_are_pruned_to_the_newest_seven() -> anyhow::Result<()> {
 fn log_name(back: u64) -> anyhow::Result<String> {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
     let at = (now.as_secs() - back * 24 * 60 * 60).to_string();
-    let of = |args: &[&str]| std::process::Command::new("date").args(args).output();
-    let mut out = of(&["-u", "-r", &at, "+%Y-%m-%d"])?;
-    if !out.status.success() {
-        // GNU's spelling: its `-r` names a file.
-        out = of(&["-u", "-d", &format!("@{at}"), "+%Y-%m-%d"])?;
-    }
+    // GNU's spelling (its `-r` names a file), then BSD's. In a shell: Windows has `date` only there.
+    let line = format!("date -u -d @{at} +%Y-%m-%d 2>/dev/null || date -u -r {at} +%Y-%m-%d");
+    let out = std::process::Command::new(ot_platform::shell::sh_here())
+        .args(["-c", &line])
+        .output()?;
     ensure!(out.status.success(), "date: {out:?}");
     Ok(format!("otd.{}.log", String::from_utf8(out.stdout)?.trim()))
 }
@@ -324,6 +330,7 @@ async fn shutdown_over_the_api_stops_it_cleanly() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
+#[cfg(unix)]
 async fn sigterm_stops_it_cleanly_for_launchd() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let mut daemon = Daemon::start(dir.path(), TIMING).await?;
@@ -340,10 +347,16 @@ async fn sigterm_stops_it_cleanly_for_launchd() -> anyhow::Result<()> {
 
 /// An open shell must not hold the daemon up: its PTY reader blocks for as long as the shell lives.
 #[tokio::test]
+#[cfg(unix)]
 async fn sigterm_stops_it_and_its_open_shell() -> anyhow::Result<()> {
     let (dir, home) = (tempfile::tempdir()?, tempfile::tempdir()?);
-    let mut daemon =
-        Daemon::start_with_env(dir.path(), TIMING, &[], &[("HOME", home.path())]).await?;
+    let mut daemon = Daemon::start_with_env(
+        dir.path(),
+        TIMING,
+        &[],
+        &[(ot_platform::HOME_VAR, home.path())],
+    )
+    .await?;
     let client = daemon.unix().await?;
     let shell = client.terminals_open(None, None).await?;
     assert_eq!(shell.status, TerminalStatus::Running);
@@ -386,6 +399,7 @@ async fn sigterm_stops_it_and_its_open_shell() -> anyhow::Result<()> {
 /// daemon up: a process left behind keeps `otd.lock`, so the next otd refuses to start. The run is
 /// left as a crash leaves it, and the next start claims it again.
 #[tokio::test]
+#[cfg(unix)]
 async fn sigterm_stops_it_mid_run_with_a_subscribed_phone_connected() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let timing = Timing {
@@ -485,7 +499,7 @@ impl Ot {
             .args(args)
             .arg("--db")
             .arg(self.dir.path().join("otd.db"))
-            .env("HOME", self.dir.path())
+            .env(ot_platform::HOME_VAR, self.dir.path())
             .env_remove("OTD_SOCKET")
             .env_remove("OTD_DB")
             .output()?)
@@ -500,7 +514,7 @@ impl Ot {
             .arg(db)
             .args(["--", "--forge", "fake", "--model-dir"])
             .arg(no_model)
-            .env("HOME", self.dir.path())
+            .env(ot_platform::HOME_VAR, self.dir.path())
             .env_remove("OTD_SOCKET")
             .env_remove("OTD_DB")
             .output()?)

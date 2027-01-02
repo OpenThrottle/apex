@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+#[cfg(unix)]
 use ot_agents::testing::FakeOp;
 use ot_api::domain::{
     ChatSecretFile, CheckoutId, CheckoutKind, NewCheckout, NewRepository, UnixMillis,
@@ -269,6 +270,7 @@ async fn nothing_is_sent_when_a_key_cannot_be_secured() -> anyhow::Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_reference_given_to_a_thread_is_resolved_by_otd() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;

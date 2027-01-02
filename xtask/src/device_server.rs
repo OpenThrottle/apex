@@ -70,7 +70,7 @@ fn android_sdk() -> anyhow::Result<PathBuf> {
         .find_map(std::env::var_os)
         .map(PathBuf::from)
         .or_else(|| {
-            let home = PathBuf::from(std::env::var_os("HOME")?);
+            let home = ot_platform::home_dir()?;
             [home.join("Library/Android/sdk"), home.join("Android/Sdk")]
                 .into_iter()
                 .find(|sdk| sdk.is_dir())

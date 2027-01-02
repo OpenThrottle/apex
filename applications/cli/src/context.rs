@@ -23,6 +23,8 @@ use crate::project::resolve;
 use crate::repo::rpc_error;
 use crate::thread::chat_id;
 
+// Parsed once per run, so its size does not matter (a path is larger on Windows).
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Subcommand)]
 pub(crate) enum ContextAction {
     /// List a project's context items in order, without their text.
@@ -144,6 +146,8 @@ pub(crate) struct PromoteArgs {
     json: bool,
 }
 
+// Parsed once per run, so its size does not matter (a path is larger on Windows).
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Subcommand)]
 pub(crate) enum PlanContextCommand {
     /// Add a spec, design or thread that belongs to this plan alone: it always reaches the plan,

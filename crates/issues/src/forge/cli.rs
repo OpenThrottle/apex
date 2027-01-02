@@ -75,7 +75,8 @@ pub(crate) async fn run_to_exit(
     if cancel.is_cancelled() {
         return Err(IssueError::Cancelled);
     }
-    let mut command = Command::new(call.program);
+    let mut command: Command =
+        ot_platform::program::command(call.program, call.path.map(AsRef::as_ref)).into();
     command
         .args(call.args)
         .current_dir(call.dir)
@@ -172,6 +173,7 @@ pub(crate) mod stub {
     //! canned answer.
 
     use std::fs;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt as _;
     use std::path::{Path, PathBuf};
 
@@ -200,6 +202,7 @@ pub(crate) mod stub {
                     input.display()
                 ),
             )?;
+            #[cfg(unix)]
             fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
             Ok(path)
         }

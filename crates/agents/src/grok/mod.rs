@@ -315,7 +315,7 @@ pub fn grok_home(var: impl Fn(&str) -> Option<OsString>) -> Option<std::path::Pa
             .filter(|v| !v.is_empty())
             .map(std::path::PathBuf::from)
     };
-    set("GROK_HOME").or_else(|| set("HOME").map(|home| home.join(".grok")))
+    set("GROK_HOME").or_else(|| ot_platform::home_from(&var).map(|home| home.join(".grok")))
 }
 
 /// A `spawn_subagent` call that has not returned: what it asked for.
@@ -973,7 +973,7 @@ mod tests {
     fn request(permission: PermissionMode) -> RunRequest {
         RunRequest {
             permission,
-            cwd: Some(PathBuf::from("/work")),
+            cwd: Some(PathBuf::from(ot_platform::abs!("/work"))),
             ..RunRequest::new("hi", Uuid::nil())
         }
     }

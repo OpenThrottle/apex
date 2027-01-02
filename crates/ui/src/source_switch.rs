@@ -132,9 +132,9 @@ pub fn SourceSwitchSection() -> Element {
                     Some(credentials) => rsx! {
                         div { class: "pair-screen",
                             div { class: "pair-page",
-                                h1 { class: "pair-title", "Stop this Mac's OpenThrottle?" }
+                                h1 { class: "pair-title", {crate::os_words::words("Stop this Mac's OpenThrottle?")} }
                                 p { class: "pair-sub",
-                                    "The app will restart on the other computer. This Mac's own service keeps running in the background unless you stop it now."
+                                    {crate::os_words::words("The app will restart on the other computer. This Mac's own service keeps running in the background unless you stop it now.")}
                                 }
                                 div { class: "source-overlay-bar",
                                     RowButton {

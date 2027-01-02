@@ -17,6 +17,14 @@ use crate::clone::destination_problem;
 use crate::folders::{commit_all, git_init, initial_branch, register_folder, require_identity};
 use crate::{PublishRequest, Service};
 
+/// Delete a folder with all in it, off the async threads.
+pub(crate) async fn remove_tree(path: impl Into<std::path::PathBuf>) -> std::io::Result<()> {
+    let path = path.into();
+    tokio::task::spawn_blocking(move || ot_platform::files::remove_tree(&path))
+        .await
+        .map_err(std::io::Error::other)?
+}
+
 /// The message of the first commit.
 const FIRST_COMMIT: &str = "Initial commit";
 
@@ -36,12 +44,12 @@ impl Created {
     async fn undo(&self) {
         match self {
             Self::Folder(top) => {
-                if let Err(err) = tokio::fs::remove_dir_all(top).await {
+                if let Err(err) = remove_tree(top).await {
                     tracing::warn!(%err, path = %top.display(), "could not remove a failed new project");
                 }
             }
             Self::Contents(dir) => {
-                let _ = tokio::fs::remove_dir_all(dir.join(".git")).await;
+                let _ = remove_tree(dir.join(".git")).await;
                 let _ = tokio::fs::remove_file(dir.join("README.md")).await;
             }
         }
@@ -176,6 +184,7 @@ impl Service {
         // macOS temp and home folders are symlinks: register the real path.
         let dir = tokio::fs::canonicalize(dir)
             .await
+            .map(ot_platform::files::plain)
             .map_err(|err| ApiError::Internal(format!("{}: {err}", dir.display())))?;
         git_init(git, &dir, branch, cancel).await?;
         tokio::fs::write(dir.join("README.md"), format!("# {name}\n"))

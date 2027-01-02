@@ -831,7 +831,7 @@ impl Service {
 
 fn unsupported() -> String {
     "this platform has no secure secret store, so the webhook relay's keys cannot be kept \
-     (they are saved in the macOS Keychain)"
+     (they are saved in the macOS Keychain or Windows Credential Manager)"
         .to_owned()
 }
 

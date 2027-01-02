@@ -5,9 +5,27 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
+use ot_platform::process::KillOnDrop;
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
+
+/// [`Command::output`] for a command killed when dropped, ending what it started with it.
+///
+/// # Errors
+/// The I/O error of starting or reading it.
+pub async fn output_whole(command: &mut Command) -> std::io::Result<std::process::Output> {
+    command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    KillOnDrop::prepare(command.as_std_mut());
+    let child = command.spawn()?;
+    let mut whole = KillOnDrop::adopt(child.id())?;
+    let output = child.wait_with_output().await;
+    whole.ended();
+    output
+}
 
 /// Why a git command did not give an answer.
 #[derive(Debug, thiserror::Error)]
@@ -121,6 +139,14 @@ impl Git {
         &self.program
     }
 
+    /// Git, to be given its arguments: on Windows with leave to use paths of more than 260
+    /// characters, whoever started this process ([`ot_platform::program::GIT_ENV`]).
+    pub(crate) fn command(&self) -> Command {
+        let mut command = Command::from(ot_platform::program::command(&self.program, None));
+        command.envs(ot_platform::program::GIT_ENV.iter().copied());
+        command
+    }
+
     /// Run `git -C dir <args>` and return its stdout; a non-zero exit is [`GitError::Failed`].
     pub async fn run(
         &self,
@@ -197,7 +223,7 @@ impl Git {
         input: Option<&[u8]>,
         cancel: &CancellationToken,
     ) -> Result<GitOutput, GitError> {
-        let mut command = Command::new(&self.program);
+        let mut command = self.command();
         if self.hooks_off {
             command.args([
                 "-c",
@@ -224,8 +250,10 @@ impl Git {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        KillOnDrop::prepare(command.as_std_mut());
         let finished = async {
             let mut child = command.spawn()?;
+            let mut whole = KillOnDrop::adopt(child.id())?;
             let stdin = child.stdin.take();
             let write = async {
                 if let (Some(mut stdin), Some(input)) = (stdin, input) {
@@ -234,6 +262,7 @@ impl Git {
                 }
             };
             let ((), output) = tokio::join!(write, child.wait_with_output());
+            whole.ended();
             output
         };
         let output = tokio::select! {
@@ -258,10 +287,9 @@ impl Git {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     /// Every git otd runs skips optional locks, so its reads never hold `index.lock` against a
     /// loop's `git add` in the same worktree.
@@ -271,7 +299,7 @@ mod tests {
         let program = dir.path().join("git");
         std::fs::write(&program, "#!/bin/sh\nprintf '%s' \"$GIT_OPTIONAL_LOCKS\"\n")
             .expect("write fake git");
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        ot_platform::files::set_mode(&program, 0o755).expect("chmod");
         let out = Git::new(&program)
             .run(dir.path(), &["status"], &CancellationToken::new())
             .await

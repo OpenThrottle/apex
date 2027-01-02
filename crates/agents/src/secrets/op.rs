@@ -9,6 +9,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use ot_api::OnePasswordMode;
+use ot_platform::files::is_executable;
+use ot_platform::process::Tree;
 
 use super::connection::Connection;
 use super::reference::Reference;
@@ -141,7 +143,7 @@ impl OpCli {
             .flat_map(std::env::split_paths)
             .filter(|dir| dir.is_absolute())
             .map(|dir| dir.join(format!("op{}", std::env::consts::EXE_SUFFIX)))
-            .find(|file| crate::mcp::is_executable(file))
+            .find(|file| is_executable(file))
             .ok_or(SecretError::OpNotInstalled)
     }
 
@@ -165,27 +167,35 @@ impl OpCli {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt as _;
-            // A group of its own, so giving up stops whatever it started too.
-            command.process_group(0);
-        }
+        // So giving up stops whatever it started too.
+        Tree::prepare(&mut command);
         let mut child = command.spawn()?;
+        let tree = match Tree::adopt(Some(child.id())) {
+            Ok(tree) => tree,
+            Err(err) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(err);
+            }
+        };
         let stdout = Drain::start(child.stdout.take());
         let stderr = Drain::start(child.stderr.take());
         match wait(&mut child, timeout) {
-            Ok(Some(status)) => Ok(Ended::Exited {
-                success: status.success(),
-                stdout: stdout.finish(),
-                stderr: stderr.finish(),
-            }),
+            Ok(Some(status)) => {
+                // What it left running, such as its own background process, is not ours to end.
+                tree.let_go();
+                Ok(Ended::Exited {
+                    success: status.success(),
+                    stdout: stdout.finish(),
+                    stderr: stderr.finish(),
+                })
+            }
             Ok(None) => {
-                stop(&mut child);
+                stop(&mut child, &tree);
                 Ok(Ended::TimedOut)
             }
             Err(err) => {
-                stop(&mut child);
+                stop(&mut child, &tree);
                 Err(err)
             }
         }
@@ -276,9 +286,9 @@ fn wait(child: &mut Child, limit: Duration) -> std::io::Result<Option<ExitStatus
     }
 }
 
-/// Kill `child` and its group, and reap it.
-fn stop(child: &mut Child) {
-    crate::process::kill_group(child.id());
+/// Kill `child` and what it started, and reap it.
+fn stop(child: &mut Child, tree: &Tree) {
+    tree.kill();
     let _ = child.kill();
     let _ = child.wait();
 }

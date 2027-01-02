@@ -1,7 +1,5 @@
 //! Worktrees prepared while a message is typed (OT plan 01a2bf4f, decision 13).
 
-use std::os::unix::fs::PermissionsExt;
-
 use ot_chat::prepared::PreparedWorktrees;
 use ot_git::custom_worktree::command_hash;
 use ot_git::loop_config::list_hash;
@@ -109,7 +107,7 @@ async fn gone(w: &World, primary: &Path) -> anyhow::Result<()> {
 }
 
 fn log(w: &World) -> anyhow::Result<Vec<String>> {
-    let log = w.dir.path().canonicalize()?.join("log");
+    let log = ot_platform::files::canonicalize(w.dir.path())?.join("log");
     Ok(std::fs::read_to_string(log)
         .unwrap_or_default()
         .lines()
@@ -141,17 +139,26 @@ async fn send(
     Ok(made?)
 }
 
-/// The inode of a worktree's folder: a rename keeps it, a new checkout has another.
-fn inode(path: &Path) -> anyhow::Result<u64> {
-    use std::os::unix::fs::MetadataExt;
-    Ok(std::fs::metadata(path)?.ino())
+/// What tells a worktree's folder from another at the same path: a rename keeps it, a new checkout
+/// has another. Its inode, or on Windows when it was made.
+fn identity(path: &Path) -> anyhow::Result<u128> {
+    let meta = std::fs::metadata(path)?;
+    #[cfg(unix)]
+    {
+        Ok(std::os::unix::fs::MetadataExt::ino(&meta).into())
+    }
+    #[cfg(not(unix))]
+    {
+        let made = meta.created()?.duration_since(std::time::UNIX_EPOCH)?;
+        Ok(made.as_nanos())
+    }
 }
 
 #[tokio::test]
 async fn a_turn_takes_over_the_prepared_worktree_and_only_then_runs_hooks_and_setup()
 -> anyhow::Result<()> {
     let w = World::new(true).await?;
-    let log_file = w.dir.path().canonicalize()?.join("log");
+    let log_file = ot_platform::files::canonicalize(w.dir.path())?.join("log");
     let log_file = log_file.to_str().context("path")?;
     let setup = format!("echo \"setup $(git branch --show-current)\" >> '{log_file}'");
     std::fs::create_dir_all(w.primary.join(".openthrottle"))?;
@@ -174,7 +181,7 @@ async fn a_turn_takes_over_the_prepared_worktree_and_only_then_runs_hooks_and_se
         let path = w.primary.join(".git/hooks").join(hook);
         std::fs::create_dir_all(w.primary.join(".git/hooks"))?;
         std::fs::write(&path, format!("#!/bin/sh\necho {hook} >> '{log_file}'\n"))?;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
+        ot_platform::files::set_mode(&path, 0o755)?;
     }
     switch(&w, w.repository, true).await?;
 
@@ -186,7 +193,7 @@ async fn a_turn_takes_over_the_prepared_worktree_and_only_then_runs_hooks_and_se
         "nothing of the repository's ran"
     );
     let (folders, _) = on_disk(&w.primary)?;
-    let before = inode(&folders[0])?;
+    let before = identity(&folders[0])?;
     assert_eq!(w.store.list_checkouts(Some(w.repository)).await?.len(), 1);
     // The same message again is the same worktree.
     assert_eq!(
@@ -243,7 +250,7 @@ async fn a_turn_takes_over_the_prepared_worktree_and_only_then_runs_hooks_and_se
     assert_eq!(checkout.branch.as_deref(), Some("chat/typed-2"));
     assert!(checkout.managed);
     assert_eq!(path, w.root.join("apex-chat-typed-2"));
-    assert_eq!(inode(&path)?, before, "it is the prepared one, moved");
+    assert_eq!(identity(&path)?, before, "it is the prepared one, moved");
     assert_eq!(git(&path, &["branch", "--show-current"])?, "chat/typed-2");
     assert_eq!(git(&path, &["status", "--porcelain"])?, "");
     assert_eq!(
@@ -428,15 +435,15 @@ async fn several_repositories_are_taken_over_together() -> anyhow::Result<()> {
     switch(&w, web, true).await?;
     let token = ready(&all, &web_primary, "draft", both()).await?;
     let before = [
-        inode(&on_disk(&w.primary)?.0[0])?,
-        inode(&on_disk(&web_primary)?.0[0])?,
+        identity(&on_disk(&w.primary)?.0[0])?,
+        identity(&on_disk(&web_primary)?.0[0])?,
     ];
     let request = set_request(w.repository, &[web], "chat/both");
     let made = send(&w, &all, token, &request).await?;
     let folder = made.thread_folder.context("thread folder")?;
     assert_eq!(folder, w.root.join("chat-both"));
     for (name, before) in ["apex", "web"].into_iter().zip(before) {
-        assert_eq!(inode(&folder.join(name))?, before);
+        assert_eq!(identity(&folder.join(name))?, before);
         let on = git(&folder.join(name), &["branch", "--show-current"])?;
         assert_eq!(on, "chat/both");
     }
@@ -448,7 +455,7 @@ async fn several_repositories_are_taken_over_together() -> anyhow::Result<()> {
 #[tokio::test]
 async fn a_repository_with_a_submodule_is_taken_over() -> anyhow::Result<()> {
     let w = World::new(false).await?;
-    let leaf = w.dir.path().canonicalize()?.join("leaf");
+    let leaf = ot_platform::files::canonicalize(w.dir.path())?.join("leaf");
     std::fs::create_dir_all(&leaf)?;
     git(&leaf, &["init", "-q", "-b", "main"])?;
     commit(&leaf, "leaf.txt", "leaf")?;
@@ -462,8 +469,8 @@ async fn a_repository_with_a_submodule_is_taken_over() -> anyhow::Result<()> {
     switch(&w, w.repository, true).await?;
     let all = prepared(&w, LONG);
     let token = ready(&all, &w.primary, "draft", vec![wanted(w.repository, None)]).await?;
-    let before = inode(&on_disk(&w.primary)?.0[0])?;
+    let before = identity(&on_disk(&w.primary)?.0[0])?;
     let made = send(&w, &all, token, &set_request(w.repository, &[], "chat/sub")).await?;
-    assert_eq!(inode(Path::new(&made.checkouts[0].path))?, before);
+    assert_eq!(identity(Path::new(&made.checkouts[0].path))?, before);
     gone(&w, &w.primary).await
 }

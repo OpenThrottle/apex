@@ -174,8 +174,7 @@ impl Runner for SystemRunner {
         let mut command = command(invocation);
         command.stdout(log.try_clone()?).stderr(log.try_clone()?);
         // A group of its own, so stopping `otd` does not take the device down with it.
-        #[cfg(unix)]
-        command.process_group(0);
+        ot_platform::process::detach(command.as_std_mut());
         Ok(Box::new(Process {
             child: command.spawn()?,
             log,
@@ -232,6 +231,11 @@ impl Started for Process {
             // SIGTERM lets an emulator release its AVD's lock.
             let _ = kill(nix::unistd::Pid::from_raw(pid), Signal::SIGTERM);
         }
+        #[cfg(windows)]
+        if let Some(pid) = self.child.id() {
+            // An emulator's own process is a child of the one started.
+            ot_platform::process::kill_with_children(pid);
+        }
         #[cfg(not(unix))]
         let _ = self.child.start_kill();
     }
@@ -247,7 +251,7 @@ pub(crate) fn last_lines(text: &str, count: usize) -> String {
     lines[lines.len().saturating_sub(count)..].join(" / ")
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

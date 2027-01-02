@@ -76,10 +76,24 @@ pub(crate) fn edited_paths(input: &Value) -> Vec<String> {
 /// `path` as an absolute path with `.` and `..` resolved lexically; a relative one is taken from
 /// `cwd`. `None` for a relative path with no `cwd`, or one that climbs above the root.
 pub(crate) fn absolute(path: &str, cwd: Option<&str>) -> Option<String> {
-    let joined = if path.starts_with('/') {
-        path.to_owned()
+    let path = ot_api::domain::slashed(path);
+    let joined = if ot_api::domain::is_absolute_path(&path) {
+        path.into_owned()
     } else {
-        format!("{}/{path}", cwd.filter(|c| c.starts_with('/'))?)
+        let cwd = ot_api::domain::slashed(cwd?);
+        let cwd = Some(cwd).filter(|cwd| ot_api::domain::is_absolute_path(cwd))?;
+        // `\` parts a path only in a Windows one.
+        let path = if cwd.starts_with('/') {
+            path
+        } else {
+            path.replace('\\', "/").into()
+        };
+        format!("{cwd}/{path}")
+    };
+    // A drive is the root of its path, so nothing climbs above it.
+    let (drive, joined) = match joined.get(..2) {
+        Some(drive) if ot_api::domain::has_drive(drive) => joined.split_at(2),
+        _ => ("", joined.as_str()),
     };
     let mut parts: Vec<&str> = Vec::new();
     for part in joined.split('/') {
@@ -91,7 +105,7 @@ pub(crate) fn absolute(path: &str, cwd: Option<&str>) -> Option<String> {
             part => parts.push(part),
         }
     }
-    Some(format!("/{}", parts.join("/")))
+    Some(format!("{drive}/{}", parts.join("/")))
 }
 
 /// macOS's `/tmp` and `/var` are links into `/private`: an agent may write either.
@@ -124,6 +138,18 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn a_windows_path_is_made_absolute_and_found() {
+        let cwd = Some(r"C:\w\apex");
+        for path in [r"src\.\a.rs", r"c:\w\apex\src\a.rs", r"..\apex\src\a.rs"] {
+            let full = absolute(path, cwd).expect("absolute");
+            assert_eq!(full, "C:/w/apex/src/a.rs");
+            assert_eq!(locate(&full, ["C:/w/apex"]), Some((0, "src/a.rs".into())));
+        }
+        assert_eq!(absolute(r"..\..\..\a", cwd), None);
+        assert_eq!(absolute(r"a\b", Some("/w")).as_deref(), Some(r"/w/a\b"));
+    }
 
     #[test]
     fn every_drivers_edit_input_names_its_files() {

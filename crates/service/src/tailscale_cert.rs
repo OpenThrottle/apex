@@ -5,13 +5,13 @@
 //! not enabled on the tailnet. Each leaves nothing held and a reason that Settings shows; none
 //! stops the listener, and the pinned certificate keeps working on every route.
 
-use std::os::unix::fs::DirBuilderExt as _;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use jsonrpsee::server::ServerHandle;
 use ot_api::{TailscaleState, TailscaleStatus};
+use ot_platform::files::OwnerOnly as _;
 use tokio::task::JoinHandle;
 
 use crate::endpoints::{tailscale_cli, tailscale_status};
@@ -62,7 +62,7 @@ pub(crate) async fn refresh_with<F, Fut>(
     };
     if let Err(err) = std::fs::DirBuilder::new()
         .recursive(true)
-        .mode(0o700)
+        .owner_only()
         .create(dir)
     {
         certs.clear(format!("{}: {err}", dir.display()));

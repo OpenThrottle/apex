@@ -750,10 +750,10 @@ pub fn TerminalPanel(panel: TerminalPanelView) -> Element {
             format!(
                 "{} ({})",
                 panel.new_terminal_label,
-                ot_app_core::terminal::new_terminal_shortcut(cfg!(target_os = "macos"))
+                ot_app_core::terminal::new_terminal_shortcut(ot_app_core::host_os::os().is_apple())
             )
         });
-    let find_shortcut = ot_app_core::terminal::find_shortcut(cfg!(target_os = "macos"));
+    let find_shortcut = ot_app_core::terminal::find_shortcut(ot_app_core::host_os::os().is_apple());
     rsx! {
         section {
             id: "term-panel",

@@ -79,7 +79,7 @@ fn in_a_guarded_run_a_matching_call_is_refused_and_any_other_allowed()
     let dir = tempfile::tempdir()?;
     let worktree = dir.path().join("tree");
     std::fs::create_dir_all(&worktree)?;
-    let context = ot_guard::Context::new(&worktree, "/Users/someone");
+    let context = ot_guard::Context::new(&worktree, ot_platform::abs!("/Users/someone"));
     let refused = pre_tool_use(
         &context,
         &serde_json::json!({

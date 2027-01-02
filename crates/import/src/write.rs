@@ -15,7 +15,7 @@ use ot_store::Store;
 use ot_store::domain::{
     AgentAccountId, AgentAccountRecord, AutomationRunStatus, CHAT_GROUP_NAME_MAX, ChatAccess,
     ChatGroupId, ChatId, ChatTurn, ChatTurnId, SearchSource, TagDimension, TagSource, TurnStatus,
-    UnixMillis, check_tag, project_color_for,
+    UnixMillis, check_tag, normalize_path, project_color_for,
 };
 use sqlx::SqliteConnection;
 
@@ -215,10 +215,10 @@ async fn checkouts(
             table.skip("kind is neither primary nor worktree");
             continue;
         }
-        if !checkout.path.starts_with('/') || checkout.path.len() < 2 {
+        let Ok(path) = normalize_path(&checkout.path) else {
             table.skip("path is not absolute");
             continue;
-        }
+        };
         let mut kind = checkout.kind.as_str();
         if kind == "primary" {
             if let Some(why) = unusable.reason(&checkout.id) {
@@ -243,7 +243,7 @@ async fn checkouts(
         }
         let existing: Option<String> =
             sqlx::query_scalar("SELECT id FROM repository_checkouts WHERE path = ?1")
-                .bind(&checkout.path)
+                .bind(&path)
                 .fetch_optional(&mut *conn)
                 .await?;
         if let Some(existing) = existing.filter(|id| *id != checkout.id) {
@@ -264,7 +264,7 @@ async fn checkouts(
         .bind(&checkout.id)
         .bind(repository)
         .bind(kind)
-        .bind(&checkout.path)
+        .bind(&path)
         .bind(&checkout.display_name)
         .bind(i64::from(checkout.foreign_skill_injection))
         .bind(checkout.created_at)

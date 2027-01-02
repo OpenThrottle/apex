@@ -416,6 +416,11 @@ pub async fn prepare(
 
 /// Remove the worktree at `path` (`git worktree remove [--force] -- <path>`). Without `force` git itself declines one with changes or a lock; with it, git
 /// drops the changes too, so only pass `force` for a worktree the user confirmed.
+///
+/// On Windows a folder with an open file, or that a program runs in, cannot be deleted, and git
+/// would stop halfway with the worktree already forgotten. So it is only asked once nothing uses
+/// the folder; one still in use after [`BUSY_LIMIT`] is refused whole, and can be removed later. What
+/// git leaves all the same, a file opened meanwhile, is deleted here.
 pub async fn remove_worktree(
     git: &Git,
     primary: &Path,
@@ -428,8 +433,74 @@ pub async fn remove_worktree(
         args.push("--force");
     }
     args.extend(["--", path]);
-    git.run(primary, &args, cancel).await?;
-    Ok(())
+    if cfg!(windows) {
+        until_unused(Path::new(path), cancel).await?;
+    }
+    match git.run(primary, &args, cancel).await {
+        Err(GitError::Failed(why)) if cfg!(windows) && Path::new(path).is_dir() => {
+            let all = list_worktrees(git, primary, cancel).await?;
+            if all.iter().any(|one| one.path == Path::new(path)) {
+                return Err(GitError::Failed(why));
+            }
+            let folder = PathBuf::from(path);
+            let removed =
+                tokio::task::spawn_blocking(move || ot_platform::files::remove_tree(&folder))
+                    .await
+                    .map_err(|err| GitError::Failed(err.to_string()))?;
+            removed.map_err(|err| {
+                GitError::Failed(format!(
+                    "could not delete all of {path}, which is in use: {err}"
+                ))
+            })
+        }
+        done => done.map(drop),
+    }
+}
+
+/// How long a worktree still in use is waited for: a virus scanner or an indexer lets go of a file
+/// within moments, a program somebody runs in it does not.
+const BUSY_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Wait until the folder `path` can be renamed, which Windows only allows while nothing in it is
+/// open and no program runs in it.
+async fn until_unused(path: &Path, cancel: &CancellationToken) -> Result<(), GitError> {
+    let Some(name) = path.file_name().filter(|_| path.is_dir()) else {
+        return Ok(());
+    };
+    let mut aside = name.to_owned();
+    aside.push(".removing");
+    let aside = path.with_file_name(aside);
+    let deadline = tokio::time::Instant::now() + BUSY_LIMIT;
+    loop {
+        let busy = match std::fs::rename(path, &aside) {
+            Ok(()) => {
+                // Back at once: git knows it by its name. Something may look into it just now.
+                while let Err(err) = std::fs::rename(&aside, path) {
+                    if tokio::time::Instant::now() >= deadline {
+                        return Err(GitError::Failed(format!(
+                            "could not rename {} back to {}: {err}",
+                            aside.display(),
+                            path.display()
+                        )));
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                }
+                return Ok(());
+            }
+            Err(err) => err,
+        };
+        if tokio::time::Instant::now() >= deadline {
+            return Err(GitError::Failed(format!(
+                "{} is in use, so it was left as it is. Close the programs and terminals that run \
+                 in it, or have one of its files open, and try again ({busy})",
+                path.display()
+            )));
+        }
+        tokio::select! {
+            () = tokio::time::sleep(std::time::Duration::from_millis(100)) => {}
+            () = cancel.cancelled() => return Err(GitError::Cancelled),
+        }
+    }
 }
 
 /// Delete a local branch the caller has already proven merged. `git branch -d` first, which
@@ -568,6 +639,115 @@ mod tests {
             .await
             .expect("forced removal");
         assert!(!path.exists());
+    }
+
+    /// A worktree `side` of `dir`, in a new folder under `parent`.
+    async fn side(git: &Git, dir: &Path, parent: &Path) -> String {
+        let text = parent.join("tree").to_string_lossy().into_owned();
+        let args = ["worktree", "add", "-q", "-b", "side", "--", &text];
+        let added = git.run(dir, &args, &CancellationToken::new()).await;
+        added.expect("worktree add");
+        text
+    }
+
+    /// Windows' own limit is 260 characters unless a program asks for more.
+    #[tokio::test]
+    async fn a_worktree_with_a_path_past_260_characters_is_made_and_removed() {
+        let dir = repo();
+        let (git, cancel) = (Git::new("git"), CancellationToken::new());
+        std::fs::write(dir.path().join("short"), "deep").expect("write");
+        let deep = format!("{0}/{0}/{0}/{0}/{0}/{0}/file.txt", "d".repeat(50));
+        // Into the index alone: the primary checkout's own tools need not write such a path.
+        let blob = git.run(dir.path(), &["hash-object", "-w", "short"], &cancel);
+        let blob = blob.await.expect("hash-object");
+        let entry = format!("100644,{},{deep}", blob.trim());
+        sh(
+            dir.path(),
+            &["update-index", "--add", "--cacheinfo", &entry],
+        );
+        sh(dir.path(), &["commit", "-q", "-m", "deep"]);
+
+        let tree = tempfile::tempdir().expect("tempdir");
+        let text = side(&git, dir.path(), tree.path()).await;
+        let file = Path::new(&text).join(&deep);
+        assert!(file.as_os_str().len() > 260);
+        assert_eq!(std::fs::read_to_string(&file).expect("read"), "deep");
+        std::fs::write(&file, "changed").expect("write");
+        let status = git.run(Path::new(&text), &["status", "--porcelain"], &cancel);
+        assert_eq!(status.await.expect("status").trim(), format!("M {deep}"));
+        remove_worktree(&git, dir.path(), &text, true, &cancel)
+            .await
+            .expect("removed");
+        assert!(!Path::new(&text).exists());
+    }
+
+    /// What Git for Windows sets up by default. A checkout it wrote with CRLF is not a changed one.
+    #[tokio::test]
+    async fn a_worktree_with_crlf_files_is_clean_and_removed_without_force() {
+        let dir = repo();
+        let (git, cancel) = (Git::new("git"), CancellationToken::new());
+        std::fs::write(dir.path().join("lines"), "one\ntwo\n").expect("write");
+        sh(dir.path(), &["add", "--", "lines"]);
+        sh(dir.path(), &["commit", "-q", "-m", "lines"]);
+        sh(dir.path(), &["config", "core.autocrlf", "true"]);
+
+        let tree = tempfile::tempdir().expect("tempdir");
+        let text = side(&git, dir.path(), tree.path()).await;
+        let lines = std::fs::read(Path::new(&text).join("lines")).expect("read");
+        assert_eq!(lines, b"one\r\ntwo\r\n");
+        let status = git.run(Path::new(&text), &["status", "--porcelain"], &cancel);
+        assert_eq!(status.await.expect("status"), "");
+        remove_worktree(&git, dir.path(), &text, false, &cancel)
+            .await
+            .expect("removed");
+        assert!(!Path::new(&text).exists());
+    }
+
+    /// A file open in `tree` in a way that keeps Windows from deleting it, as an editor may.
+    #[cfg(windows)]
+    fn hold(tree: &str) -> std::fs::File {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        /// `FILE_SHARE_READ`.
+        const READ_ONLY: u32 = 1;
+        let mut options = std::fs::File::options();
+        options.read(true).share_mode(READ_ONLY);
+        options.open(Path::new(tree).join("a")).expect("open")
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_worktree_in_use_for_a_moment_is_removed_all_the_same() {
+        let dir = repo();
+        let (git, cancel) = (Git::new("git"), CancellationToken::new());
+        let tree = tempfile::tempdir().expect("tempdir");
+        let text = side(&git, dir.path(), tree.path()).await;
+        let held = hold(&text);
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            drop(held);
+        });
+        remove_worktree(&git, dir.path(), &text, false, &cancel)
+            .await
+            .expect("removed");
+        release.join().expect("released");
+        assert!(!Path::new(&text).exists());
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_worktree_that_stays_in_use_says_why_it_is_still_there() {
+        let dir = repo();
+        let (git, cancel) = (Git::new("git"), CancellationToken::new());
+        let tree = tempfile::tempdir().expect("tempdir");
+        let text = side(&git, dir.path(), tree.path()).await;
+        let held = hold(&text);
+        let kept = remove_worktree(&git, dir.path(), &text, false, &cancel).await;
+        let why = kept.expect_err("a file is open").to_string();
+        assert!(why.contains("is in use"), "{why}");
+        // Nothing of it was deleted.
+        assert!(Path::new(&text).join("a").is_file());
+        assert!(Path::new(&text).is_dir());
+        drop(held);
     }
 
     #[tokio::test]

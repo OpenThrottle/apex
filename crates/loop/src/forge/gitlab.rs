@@ -46,7 +46,7 @@ async fn run(
     host: Option<&str>,
     cancel: &CancellationToken,
 ) -> Result<String, ForgeError> {
-    let mut command = Command::new(program);
+    let mut command = Command::from(ot_platform::program::command(program, None));
     command
         .args(args)
         .current_dir(dir)
@@ -572,10 +572,9 @@ impl Forge for GlabForge {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
 
     use super::*;
 
@@ -599,7 +598,7 @@ mod tests {
         fn write(&self, name: &str, script: &str) -> anyhow::Result<()> {
             let path = self.dir.path().join(name);
             fs::write(&path, format!("#!/bin/sh\n{script}\n"))?;
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
+            ot_platform::files::set_mode(&path, 0o755)?;
             Ok(())
         }
 

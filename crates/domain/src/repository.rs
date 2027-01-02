@@ -1,7 +1,8 @@
 //! Repositories and their checkouts: the folders on disk a repository lives in.
 
+use std::borrow::Cow;
 use std::fmt;
-use std::path::{Component, Path};
+use std::path::{Component, Path, Prefix};
 use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
@@ -169,25 +170,82 @@ pub enum PathError {
 
 /// Tidy an absolute path lexically (no filesystem access): drop `.`, empty parts and trailing
 /// slashes, and fold `..`. The root itself is refused, since every path would resolve into it.
+///
+/// On Windows it comes out as `C:/a/b`: with `/`, which every program there takes too and which
+/// git prints, so a path splits into its parts the same way on every system.
 pub fn normalize_path(path: &str) -> Result<String, PathError> {
     let path = path.trim();
-    if !Path::new(path).is_absolute() {
+    // `/a` is a path on the daemon's own drive there.
+    if !Path::new(path).is_absolute() && !path.starts_with('/') {
         return Err(PathError::NotAbsolute(path.to_owned()));
     }
     let mut parts: Vec<&str> = Vec::new();
+    // What is before the root: a drive or a share, on Windows only.
+    let mut start = String::new();
     for component in Path::new(path).components() {
         match component {
             Component::Normal(part) => parts.extend(part.to_str()),
             Component::ParentDir => {
                 parts.pop();
             }
-            Component::RootDir | Component::CurDir | Component::Prefix(_) => {}
+            Component::Prefix(prefix) => {
+                start = match prefix.kind() {
+                    Prefix::Disk(drive) | Prefix::VerbatimDisk(drive) => {
+                        format!("{}:", char::from(drive.to_ascii_uppercase()))
+                    }
+                    Prefix::UNC(server, share) | Prefix::VerbatimUNC(server, share) => {
+                        let (server, share) = (server.to_string_lossy(), share.to_string_lossy());
+                        format!("//{server}/{share}")
+                    }
+                    _ => return Err(PathError::NotAbsolute(path.to_owned())),
+                };
+            }
+            Component::RootDir | Component::CurDir => {}
         }
     }
     if parts.is_empty() {
         return Err(PathError::Root);
     }
-    Ok(format!("/{}", parts.join("/")))
+    Ok(format!("{start}/{}", parts.join("/")))
+}
+
+/// `path` as the store writes it ([`normalize_path`]), to compare with a stored one. A path that has
+/// no such form is given as it is.
+#[must_use]
+pub fn stored_path(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    normalize_path(&text).unwrap_or_else(|_| text.into_owned())
+}
+
+/// Whether `path` starts with a Windows drive (`C:\x`, and `C:x`, which is relative to a folder
+/// only that machine knows).
+#[must_use]
+pub fn has_drive(path: &str) -> bool {
+    matches!(path.as_bytes(), [drive, b':', ..] if drive.is_ascii_alphabetic())
+}
+
+/// Whether `path` is absolute on the system it comes from, which need not be this one: an app
+/// shows the paths of a daemon on another machine.
+#[must_use]
+pub fn is_absolute_path(path: &str) -> bool {
+    path.starts_with('/')
+        || path.starts_with(r"\\")
+        || (has_drive(path) && matches!(path.as_bytes().get(2), Some(b'/' | b'\\')))
+}
+
+/// An absolute Windows path as [`normalize_path`] writes one, so it splits and compares like the
+/// path of a checkout: `/` between its parts and the drive in upper case. Any other text is
+/// returned as it is, since `\` is a letter of a name elsewhere.
+#[must_use]
+pub fn slashed(path: &str) -> Cow<'_, str> {
+    if path.starts_with('/') || !is_absolute_path(path) {
+        return Cow::Borrowed(path);
+    }
+    let mut path = path.replace('\\', "/");
+    if has_drive(&path) {
+        path[..1].make_ascii_uppercase();
+    }
+    Cow::Owned(path)
 }
 
 /// Whether git reads `raw` as a path on this machine rather than a remote: an absolute or
@@ -202,6 +260,8 @@ pub fn is_local_path_remote(raw: &str) -> bool {
     }
     match raw.find(':') {
         None => true,
+        // `C:/src/api`: git on Windows takes one letter for a drive.
+        Some(1) if cfg!(windows) => true,
         Some(colon) => raw[..colon].contains('/'),
     }
 }
@@ -221,7 +281,14 @@ pub fn normalize_remote_url(raw: &str) -> Option<String> {
         let path = path.trim_end_matches('/');
         let path = path.strip_suffix(".git").unwrap_or(path);
         let path = path.trim_end_matches('/');
-        return (path.starts_with('/') && path.len() > 1).then(|| format!("file://{path}"));
+        // `file://C:/r.git` is how git for Windows writes what others do as `file:///C:/r.git`.
+        let path = match path.strip_prefix('/') {
+            Some(drive) if has_drive(drive) => drive,
+            _ => path,
+        };
+        let least = if has_drive(path) { 3 } else { 1 };
+        return (is_absolute_path(path) && path.len() > least)
+            .then(|| format!("file://{}", slashed(path)));
     }
     if let Some(rest) = url.strip_prefix("git@")
         && let Some((host, path)) = rest.split_once(':')
@@ -270,6 +337,44 @@ pub fn normalize_remote_url(raw: &str) -> Option<String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_windows_path_is_read_on_every_system() {
+        for path in [r"c:\a\b", "C:/a/b", r"\\pc\share"] {
+            assert!(is_absolute_path(path), "{path}");
+        }
+        for path in ["C:a", r"a\b", r"\a", "a/b", "", "https://a"] {
+            assert!(!is_absolute_path(path), "{path}");
+            assert_eq!(slashed(path), path);
+        }
+        assert_eq!(slashed(r"c:\a\b"), "C:/a/b");
+        assert_eq!(slashed(r"\\pc\share"), "//pc/share");
+        assert_eq!(slashed(r"/a\b"), r"/a\b");
+        assert_eq!(
+            normalize_remote_url(r"file://c:\r.git").as_deref(),
+            normalize_remote_url("file:///C:/r").as_deref()
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_paths_keep_their_drive_or_share() {
+        let tidy = |path| normalize_path(path);
+        assert_eq!(tidy(r"c:\a\.\b\..\C\"), Ok("C:/a/C".to_owned()));
+        assert_eq!(tidy("C:/a/b"), Ok("C:/a/b".to_owned()));
+        assert_eq!(tidy(r"\\?\C:\a"), Ok("C:/a".to_owned()));
+        assert_eq!(tidy(r"\\pc\code\a"), Ok("//pc/code/a".to_owned()));
+        assert_eq!(tidy(r"C:\"), Err(PathError::Root));
+        assert_eq!(tidy("/a/b"), Ok("/a/b".to_owned()));
+        for path in [r"a\b", r"C:a", r"\a"] {
+            assert!(
+                matches!(tidy(path), Err(PathError::NotAbsolute(_))),
+                "{path}"
+            );
+        }
+        assert!(is_local_path_remote("C:/src/api"));
+    }
+
+    #[cfg(unix)]
     #[test]
     fn paths_are_tidied_and_must_be_absolute() {
         assert_eq!(normalize_path("/a/b/"), Ok("/a/b".to_owned()));

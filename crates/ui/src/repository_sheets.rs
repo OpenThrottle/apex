@@ -200,7 +200,7 @@ fn Initialise(view: InitialiseView, busy: bool) -> Element {
     rsx! {
         div { class: "form",
             div { class: "row-title", "{view.path}" }
-            p { class: "para", "{view.message}" }
+            p { class: "para", {crate::os_words::words(&view.message)} }
             div { class: "actions",
                 button {
                     class: "btn primary",
@@ -245,7 +245,7 @@ fn FolderBrowser(view: FolderBrowserView) -> Element {
             }
             if view.entries.is_empty() {
                 if let Some(label) = &view.empty_label {
-                    div { class: "empty", "{label}" }
+                    div { class: "empty", {crate::os_words::words(&label)} }
                 }
             } else {
                 ul { class: "card list browser",
@@ -277,7 +277,7 @@ fn FolderBrowser(view: FolderBrowserView) -> Element {
                 }
             }
             if view.truncated && let Some(label) = &view.truncated_label {
-                div { class: "caption", "{label}" }
+                div { class: "caption", {crate::os_words::words(&label)} }
             }
         }
     }
@@ -415,7 +415,7 @@ fn CloneSheet(view: CloneView) -> Element {
             onclose: move |()| close_add(),
             footer: rsx! {
                 if let Some(reason) = view.clone_disabled_reason.clone().filter(|_| !view.can_clone) {
-                    span { class: "caption modal-reason", "{reason}" }
+                    span { class: "caption modal-reason", {crate::os_words::words(&reason)} }
                 }
                 span { class: "spacer" }
                 button { class: "btn", "data-slot": "button", onclick: move |_| close_add(), "Cancel" }
@@ -459,7 +459,7 @@ fn CloneSheet(view: CloneView) -> Element {
                 }
                 if view.results.is_empty() {
                     if let Some(message) = &view.results_message {
-                        div { class: "caption", "{message}" }
+                        div { class: "caption", {crate::os_words::words(&message)} }
                     }
                 } else {
                     ul { class: "card list results", role: "radiogroup", aria_label: "Repositories",
@@ -577,7 +577,7 @@ fn NewProjectSheet(view: NewProjectView) -> Element {
             onclose: move |()| close_add(),
             footer: rsx! {
                 if let Some(reason) = view.create_disabled_reason.clone().filter(|_| !view.can_create) {
-                    span { class: "caption modal-reason", "{reason}" }
+                    span { class: "caption modal-reason", {crate::os_words::words(&reason)} }
                 }
                 span { class: "spacer" }
                 button { class: "btn", "data-slot": "button", disabled: view.creating, onclick: move |_| close_add(), "Cancel" }
@@ -667,7 +667,7 @@ fn PublishSheet(view: PublishView) -> Element {
             onclose: move |()| publish(PublishInput::Close),
             footer: rsx! {
                 if let Some(reason) = view.submit_disabled_reason.clone().filter(|_| !view.can_submit) {
-                    span { class: "caption modal-reason", "{reason}" }
+                    span { class: "caption modal-reason", {crate::os_words::words(&reason)} }
                 }
                 span { class: "spacer" }
                 button { class: "btn", "data-slot": "button", disabled: view.publishing, onclick: move |_| publish(PublishInput::Close), "Cancel" }

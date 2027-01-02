@@ -30,12 +30,11 @@ struct World {
 }
 
 fn executable(path: &Path, text: &str) -> anyhow::Result<()> {
-    use std::os::unix::fs::PermissionsExt as _;
     if let Some(folder) = path.parent() {
         std::fs::create_dir_all(folder)?;
     }
     std::fs::write(path, text)?;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))?;
+    ot_platform::files::set_mode(path, 0o755)?;
     Ok(())
 }
 
@@ -66,7 +65,7 @@ impl World {
             std::env::var("PATH").unwrap_or_default()
         ));
         let mut env = vec![
-            ("HOME", home.as_path()),
+            (ot_platform::HOME_VAR, home.as_path()),
             ("PATH", path.as_path()),
             ("OT_HOST_OPENER", opener.as_path()),
             // A loaded test machine must not turn a slow answer into the computer's browser.

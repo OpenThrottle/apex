@@ -57,8 +57,8 @@ OpenThrottle itself: [docs/triage.md](docs/triage.md).
 
 | Folder | Holds |
 | --- | --- |
-| `applications/` | Binaries: `daemon` (`otd`), `app` (`ot-app`), `mcp` (`ot-mcp`), `cli` (`ot`); `relay` (`ot-relay`, the Cloudflare Worker: its own wasm32 workspace, outside the native gate) |
-| `crates/` | Libraries: `domain`, `markdown`, `commander`, `charts`, `toast`, `file-drop`, `preview`, `automation`, `guard`, `triage`, `api`, `store`, `jobs`, `search`, `file-index`, `git`, `import`, `session-import`, `agents`, `textgen`, `loop`, `issues`, `chat`, `usage`, `oauth`, `power`, `terminal`, `ssh`, `relay-wire`, `webhook-wire`, `webhook`, `browser`, `cookie-import`, `devices`, `update`, `service`, `client`, `app-core`, `snap-shot`, `ui`, `design-tokens`, `themes`, `ffi`, `ffi-bindgen` |
+| `applications/` | Binaries: `daemon` (`otd`, and on Windows `otdw`, which keeps it running), `app` (`ot-app`), `mcp` (`ot-mcp`), `cli` (`ot`); `relay` (`ot-relay`, the Cloudflare Worker: its own wasm32 workspace, outside the native gate) |
+| `crates/` | Libraries: `domain`, `markdown`, `commander`, `charts`, `toast`, `file-drop`, `preview`, `automation`, `guard`, `triage`, `api`, `store`, `jobs`, `search`, `file-index`, `git`, `import`, `session-import`, `agents`, `textgen`, `loop`, `issues`, `chat`, `usage`, `oauth`, `power`, `terminal`, `ssh`, `platform`, `relay-wire`, `webhook-wire`, `webhook`, `browser`, `cookie-import`, `devices`, `update`, `service`, `client`, `app-core`, `snap-shot`, `ui`, `design-tokens`, `themes`, `ffi`, `ffi-bindgen` |
 | `databases/openthrottle/migrations/` | `sqlx` migrations |
 | `.openthrottle/` | What OpenThrottle reads from this repository: `ot-loop.json` (a loop's commands) and `browser.json` (the sites a loop run's browser may open); each counts only once the user approves it. Also `worktree.json` (a worktree's commands) and `project.json` (shared actions, each approved before it runs, and defaults). All four: [docs/project-config.md](docs/project-config.md) |
 | `schemas/` | The JSON schemas of those four files, written by hand; a test in `ot-git` fails when a key is in a parser and not its schema, or the reverse. Also `theme.schema.json`, the theme file ([docs/themes.md](docs/themes.md)), kept in step by a test in `ot-themes` |
@@ -92,7 +92,8 @@ loop ← issues ← service            (issue trackers: the forges' issues, Line
 api ← file-index ← service       (a folder's paths for `@` mentions: gitignore-aware walk, fuzzy search)
 api ← host ← service              (memory, CPU, load and disks of the daemon's machine, on sysinfo: `host.stats`, plan 01a2a1c2)
 api ← update ← service            (the updater: a track's release feed, a verified download; no install logic, plan 01a2a1c2)
-power ← service                    (wake the Mac for a scheduled run, keep it awake mid-run, or awake and unlocked while otd runs, a setting; macOS IOKit and `caffeinate`, plans 9be2c046, 01a2cdeb)
+platform ← {any crate that needs it} (what differs between systems: the home folder, files and links, finding and starting a program, the shell of a command line, a process with all it started, the Windows named pipe and access lists; a leaf, plan 01a291c5)
+power ← service                    (wake the Mac for a scheduled run, keep it awake mid-run, or awake and unlocked while otd runs, a setting; macOS IOKit and `caffeinate`, plans 9be2c046, 01a2cdeb; on Windows a power request, through `platform`, which wakes nothing, plan 01a291c5)
 app-core ← snap-shot ← app         (SnapShots: capture the front window with ScreenCaptureKit; macOS only, docs/snapshots.md, plan 01a2bf4e)
 permissions ← {service, loop, cli, daemon} (Screen Recording status in otd, read by running otd again; its fix text shared by the loop and `ot doctor`, plans 01a272da, 01a26879, 01a2b345)
 permissions ← {snap-shot, app}     (the app's own Screen Recording and Accessibility, read by running the app again, plan 01a2bf4e)
@@ -142,6 +143,7 @@ cargo xtask check loop                   # while you work: clippy, then one crat
 cargo deny check                         # cargo install cargo-deny
 cargo xtask check-boundaries
 cargo xtask check-spacing                # every padding, gap and line height is a token (ADR-26)
+cargo xtask check-windows                # clippy for Windows, from a Mac too (needs `rustup target add x86_64-pc-windows-msvc`); not part of the gate
 cargo xtask check-tests                  # no crate has more than one top-level tests/*.rs
 cargo xtask affected --base origin/main  # changed files → crates to check
 cargo xtask validate-task --base <sha>   # one change's check: fmt, clippy + nextest on affected crates, matching drift checks
@@ -362,6 +364,12 @@ the move can delete its old `target/` (OT plan 01a28534).
 - Clippy runs with `all = deny`; `unwrap()` is denied outside tests. Return `Result` and add context.
 - Types are the contract: share them from `domain` and `api` rather than redefining shapes per layer.
   SQL goes through compile-checked `sqlx::query!`.
+- The workspace runs on Windows too: which shell runs what, and every test that does not run there, are in
+  [docs/windows.md](docs/windows.md) (plan 01a291c5). A test you gate away from Windows goes in its list, or `xtask`'s tests fail. After touching anything of
+  one system (`std::os::unix`, `nix`, signals, modes, sockets), run `cargo xtask check-windows`. Take the home folder from
+  `ot_platform::home_dir()`, never `HOME`, and modes and process groups from `ot_platform` too. Put any other
+  difference in a small module with a file per system (`crates/service/src/local_socket.rs`,
+  `applications/cli/src/os.rs`), and return an `Unsupported` error where a system has no answer yet.
 - A placeholder crate keeps `use <dep> as _;` lines so the dependency graph is real before code uses it;
   delete each line once the crate imports from that dependency for real.
 

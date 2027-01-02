@@ -475,6 +475,14 @@ impl SecretStore for OnePasswordStore {
         self.forget(old?);
         Ok(())
     }
+
+    fn name(&self) -> &'static str {
+        self.inner.name()
+    }
+
+    fn check(&self) -> Result<(), SecretError> {
+        self.inner.check()
+    }
 }
 
 #[cfg(all(test, unix))]

@@ -80,7 +80,9 @@ impl Rig {
             .register_checkout(NewCheckout {
                 repository_id: self.repository,
                 kind: CheckoutKind::Primary,
-                path: primary.canonicalize()?.display().to_string(),
+                path: ot_platform::files::canonicalize(&primary)?
+                    .display()
+                    .to_string(),
                 branch: None,
                 display_name: None,
                 foreign_skill_injection_enabled: false,

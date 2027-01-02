@@ -226,9 +226,12 @@ async fn an_interactive_run_is_registered_kept_alive_and_settled_once() -> anyho
         .ok_or_else(|| anyhow::anyhow!("no heartbeat"))?;
 
     let with_checkout = client
-        .run_set_checkout(run.id, "/work/feat-x".to_owned())
+        .run_set_checkout(run.id, ot_platform::abs!("/work/feat-x").to_owned())
         .await?;
-    assert_eq!(with_checkout.checkout.as_deref(), Some("/work/feat-x"));
+    assert_eq!(
+        with_checkout.checkout.as_deref(),
+        Some(ot_platform::abs!("/work/feat-x"))
+    );
 
     tokio::time::sleep(Duration::from_millis(5)).await;
     let beat = client.run_heartbeat(run.id).await?;

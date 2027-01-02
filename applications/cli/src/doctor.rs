@@ -130,12 +130,21 @@ fn daemon_findings(found: &mut Findings, info: &DaemonInfo, socket: &Path, agent
                 .unwrap_or("the listener did not start")
         ));
     }
+    if let Some(err) = secret_store_error(info) {
+        found.warnings.push(format!(
+            "otd cannot use a secret store, so sign-ins to MCP servers, trackers and forges, and API \
+             keys, cannot be saved or read: {err}"
+        ));
+    }
     if !info.model.present {
         found.warnings.push(model_missing(&info.model.dir));
     }
     // Agents and `git` are found on the daemon's PATH, so a PATH that did not come from the login
     // shell is the first suspect for a missing one.
-    if info.path.source != PathSource::LoginShell {
+    if !matches!(
+        info.path.source,
+        PathSource::LoginShell | PathSource::System
+    ) {
         let missing: Vec<&str> = agents
             .iter()
             .filter(|agent| !agent.installed)
@@ -171,6 +180,18 @@ fn daemon_findings(found: &mut Findings, info: &DaemonInfo, socket: &Path, agent
 
 /// A link that is not the bundled program is worth a warning. Nothing is said about a dev build,
 /// or about a link that was never made (`ot cli install` is offered in Settings, D9).
+fn secret_store_error(info: &DaemonInfo) -> Option<&str> {
+    info.secret_store.as_ref()?.error.as_deref()
+}
+
+/// Where the daemon keeps secrets and whether it answers. Nothing is saved to find out.
+fn secret_store_line(store: &ot_client::SecretStoreInfo) -> String {
+    match &store.error {
+        None => format!("{}, answers", store.name),
+        Some(_) => format!("{}, not usable (see the warning)", store.name),
+    }
+}
+
 fn cli_findings(found: &mut Findings, cli: &CliStatus) {
     // An alias or function breaks `ot` from a dev build as much as from the app's.
     for shadow in &cli.shell_shadows {
@@ -825,10 +846,7 @@ fn agent_line(agent: &AgentStatus) -> String {
 
 /// The permission bits of the socket file, if it can be read.
 fn socket_mode(socket: &Path) -> Option<u32> {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(socket)
-        .ok()
-        .map(|meta| meta.permissions().mode() & 0o777)
+    ot_platform::files::mode(&std::fs::metadata(socket).ok()?)
 }
 
 pub(crate) fn run(args: &Args) -> anyhow::Result<()> {
@@ -971,7 +989,11 @@ fn gather(info: Option<&DaemonInfo>, agents: Vec<AgentStatus>) -> Gathered {
         claude_override: claude_override.as_deref(),
         codex_override: codex_override.as_deref(),
     };
-    let mcp = Some(mcp_register::status(&lookup, &exe_dir.join("ot-mcp"), None));
+    let mcp = Some(mcp_register::status(
+        &lookup,
+        &exe_dir.join(format!("ot-mcp{}", std::env::consts::EXE_SUFFIX)),
+        None,
+    ));
     Gathered {
         agents,
         cli,
@@ -1079,6 +1101,9 @@ fn print_report(
                 "  logs:           {}",
                 info.log_dir.as_deref().unwrap_or("none (stderr only)")
             );
+            if let Some(store) = &info.secret_store {
+                println!("  secrets:        {}", secret_store_line(store));
+            }
             if let Some(storage) = storage {
                 println!("  storage:        {}", storage_line(storage));
             }
@@ -1360,7 +1385,30 @@ mod tests {
             login_shell: Some("/bin/zsh".to_owned()),
             track: ot_client::version::Track::Dev,
             install_method: ot_client::version::InstallMethod::Source,
+            secret_store: Some(ot_client::SecretStoreInfo {
+                name: "Windows Credential Manager".to_owned(),
+                error: None,
+            }),
         }
+    }
+
+    #[test]
+    fn a_secret_store_that_does_not_answer_warns_with_the_reason() {
+        let mut info = info(PathSource::LoginShell, true, true);
+        assert!(daemon_found(&info, &[]).warnings.is_empty());
+        assert_eq!(
+            info.secret_store.as_ref().map(secret_store_line).as_deref(),
+            Some("Windows Credential Manager, answers")
+        );
+        if let Some(store) = &mut info.secret_store {
+            store.error = Some("no sign-in session".to_owned());
+        }
+        let found = daemon_found(&info, &[]);
+        assert!(found.problems.is_empty());
+        assert!(
+            found.warnings.len() == 1 && found.warnings[0].contains("no sign-in session"),
+            "{found:?}"
+        );
     }
 
     fn daemon_found(info: &DaemonInfo, agents: &[AgentStatus]) -> Findings {

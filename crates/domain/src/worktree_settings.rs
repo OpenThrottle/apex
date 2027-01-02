@@ -419,7 +419,7 @@ impl WorktreeSettingsPatch {
 pub fn check_location(location: &str) -> Result<String, WorktreeSettingsError> {
     let trimmed = location.trim();
     let home = trimmed == "~" || trimmed.starts_with("~/");
-    if home || (trimmed.starts_with('/') && trimmed.len() > 1) {
+    if home || (crate::is_absolute_path(trimmed) && trimmed.len() > 1) {
         Ok(trimmed.to_owned())
     } else {
         Err(WorktreeSettingsError::Location(location.to_owned()))

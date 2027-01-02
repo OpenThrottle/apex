@@ -53,6 +53,8 @@ pub enum WindowRequest {
     /// Bring this window forward: a notification, a toast's link or a commander result for
     /// something open in a window behind.
     Focus(u64),
+    /// Bring the window used last forward ([`come_forward`]).
+    ComeForward,
     /// Open a new window with this one tab (Open in New Window, a tab moved out of its window),
     /// with its top left at `at` on the desktop, in points, or cascaded with none.
     Open {
@@ -74,6 +76,12 @@ type RequestChannel = (
     mpsc::UnboundedSender<WindowRequest>,
     Option<mpsc::UnboundedReceiver<WindowRequest>>,
 );
+
+/// Bring the window used last forward, from any thread: a notification was clicked, or another program
+/// sent a link.
+pub fn come_forward() {
+    request(WindowRequest::ComeForward);
+}
 
 fn request(request: WindowRequest) {
     if let Ok(requests) = REQUESTS.lock() {

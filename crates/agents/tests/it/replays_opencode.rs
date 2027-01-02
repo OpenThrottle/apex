@@ -308,7 +308,7 @@ async fn replay_through_process(scenario: &str) -> anyhow::Result<Vec<AgentEvent
         recording.exit_code.unwrap_or(143)
     );
     let spec = CommandSpec {
-        program: "/bin/sh".into(),
+        program: ot_platform::shell::sh_here().into(),
         args: vec!["-c".into(), script.into()],
         cwd: None,
         env: Vec::new(),
@@ -486,7 +486,7 @@ fn an_acp_run_keeps_each_subagents_steps_apart() -> anyhow::Result<()> {
     let recording = Recording::load(&fixtures().join("acp/subagents.ndjson"))?;
     let request = RunRequest {
         permission_prompts: true,
-        cwd: Some(PathBuf::from("/tmp/w")),
+        cwd: Some(PathBuf::from(ot_platform::abs!("/tmp/w"))),
         ..RunRequest::new("start two subagents", Uuid::nil())
     };
     let driver = OpencodeDriver::default();

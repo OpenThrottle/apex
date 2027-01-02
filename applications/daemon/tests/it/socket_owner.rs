@@ -51,7 +51,8 @@ async fn a_second_daemon_does_not_take_a_live_socket() -> anyhow::Result<()> {
         );
         assert!(stderr.contains("another otd is serving"), "{report}");
         assert!(!other.path().join("otd.db").exists(), "{report}");
-        assert!(first.socket.exists(), "{report}");
+        // A Windows pipe is no file.
+        assert!(cfg!(windows) || first.socket.exists(), "{report}");
         assert!(first.unix().await.is_ok(), "{report}");
     }
     first.kill9().await?;
@@ -64,13 +65,18 @@ async fn a_stale_socket_from_a_killed_daemon_is_replaced() -> anyhow::Result<()>
     let first = Daemon::start(dir.path(), TIMING).await?;
     let socket = first.socket.clone();
     first.kill9().await?;
-    assert!(socket.exists(), "kill -9 leaves the socket file");
+    assert!(
+        cfg!(windows) || socket.exists(),
+        "kill -9 leaves the socket file"
+    );
     let again = Daemon::start(dir.path(), TIMING).await?;
     assert!(again.unix().await.is_ok());
     again.kill9().await?;
     Ok(())
 }
 
+// On Windows the path only names the pipe, and nothing is made there.
+#[cfg(unix)]
 #[tokio::test]
 async fn a_regular_file_at_the_socket_path_is_not_deleted() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
@@ -85,6 +91,7 @@ async fn a_regular_file_at_the_socket_path_is_not_deleted() -> anyhow::Result<()
     Ok(())
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn shutdown_leaves_a_socket_another_daemon_bound() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;

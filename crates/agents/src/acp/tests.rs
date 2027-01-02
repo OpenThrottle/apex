@@ -11,7 +11,7 @@ fn run(asking: Asking) -> AcpRun {
         commands: true,
         hidden_commands: &[],
         images: Vec::new(),
-        cwd: PathBuf::from("/work"),
+        cwd: PathBuf::from(ot_platform::abs!("/work")),
         session: Session::New(Uuid::nil()),
         prompt: "hi".to_owned(),
         mcp_servers: Vec::new(),
@@ -86,7 +86,7 @@ fn a_new_session_sets_mode_and_model_then_prompts_and_finishes() {
     });
     let (_, replies) = feed(&mut decoder, &json!({"jsonrpc":"2.0","id":1,"result":{}}));
     assert_eq!(replies[0]["method"], "session/new");
-    assert_eq!(replies[0]["params"]["cwd"], "/work");
+    assert_eq!(replies[0]["params"]["cwd"], ot_platform::abs!("/work"));
     assert_eq!(replies[0]["params"]["mcpServers"], json!([]));
     let (events, replies) = feed(
         &mut decoder,
@@ -407,7 +407,7 @@ fn tool_calls_and_their_results_are_reported_once() {
         &mut decoder,
         &update(
             json!({"sessionUpdate":"tool_call","toolCallId":"t1","title":"Read a.rs",
-            "kind":"read","status":"pending","locations":[{"path":"/work/a.rs"}]}),
+            "kind":"read","status":"pending","locations":[{"path":ot_platform::abs!("/work/a.rs")}]}),
         ),
     );
     assert_eq!(
@@ -415,7 +415,7 @@ fn tool_calls_and_their_results_are_reported_once() {
         [AgentEvent::ToolCall {
             id: "t1".to_owned(),
             name: "Read".to_owned(),
-            input: json!({"file_path": "/work/a.rs"}),
+            input: json!({"file_path": ot_platform::abs!("/work/a.rs")}),
         }]
     );
     let (events, _) = feed(
@@ -444,7 +444,7 @@ fn tool_calls_and_their_results_are_reported_once() {
 fn from_request_follows_the_access_mode_and_refuses_what_acp_lacks() {
     let mut request = RunRequest::new("hi", Uuid::nil());
     assert!(AcpRun::from_request(&request).is_err(), "no cwd");
-    request.cwd = Some(PathBuf::from("/work"));
+    request.cwd = Some(PathBuf::from(ot_platform::abs!("/work")));
     request.append_system_prompt = Some("Be terse.".to_owned());
     let acp = AcpRun::from_request(&request).expect("a run");
     assert_eq!(acp.asking, Asking::RejectAll);
@@ -472,7 +472,7 @@ mod tool_mapping {
     fn map(kind: &str, raw: Value) -> HostTool {
         host_tool(
             &json!({"title": "t", "kind": kind, "rawInput": raw}),
-            Path::new("/work"),
+            Path::new(ot_platform::abs!("/work")),
         )
     }
 
@@ -532,14 +532,21 @@ mod tool_mapping {
             Some("/etc")
         );
         assert_eq!(
-            map("execute", json!({"command": "ls", "workdir": "/work/sub"})).blocked_path,
+            map(
+                "execute",
+                json!({"command": "ls", "workdir": ot_platform::abs!("/work/sub")})
+            )
+            .blocked_path,
             None
         );
         assert_eq!(
-            map("execute", json!({"command": "ls", "cwd": "/work/../etc"}))
-                .blocked_path
-                .as_deref(),
-            Some("/work/../etc")
+            map(
+                "execute",
+                json!({"command": "ls", "cwd": ot_platform::abs!("/work/../etc")})
+            )
+            .blocked_path
+            .as_deref(),
+            Some(ot_platform::abs!("/work/../etc"))
         );
     }
 
@@ -547,14 +554,20 @@ mod tool_mapping {
     fn a_file_call_names_one_path() {
         let edit = map("edit", json!({"filePath": "src/a.rs"}));
         assert_eq!(edit.name, "Edit");
-        assert_eq!(edit.input, json!({"file_path": "/work/src/a.rs"}));
+        assert_eq!(
+            edit.input,
+            json!({"file_path": Path::new(ot_platform::abs!("/work")).join("src/a.rs")})
+        );
         assert_eq!(edit.blocked_path, None);
-        let outside = map("read", json!({"path": "/etc/hosts"}));
+        let outside = map("read", json!({"path": ot_platform::abs!("/etc/hosts")}));
         assert_eq!(outside.name, "Read");
-        assert_eq!(outside.blocked_path.as_deref(), Some("/etc/hosts"));
+        assert_eq!(
+            outside.blocked_path.as_deref(),
+            Some(ot_platform::abs!("/etc/hosts"))
+        );
         let two = host_tool(
-            &json!({"kind": "edit", "locations": [{"path": "/work/a"}, {"path": "/work/b"}]}),
-            Path::new("/work"),
+            &json!({"kind": "edit", "locations": [{"path": ot_platform::abs!("/work/a")}, {"path": ot_platform::abs!("/work/b")}]}),
+            Path::new(ot_platform::abs!("/work")),
         );
         assert_eq!(two.name, "edit", "two files are not one Edit");
     }
@@ -564,7 +577,10 @@ mod tool_mapping {
         let fetch = map("fetch", json!({"url": "https://example.com"}));
         assert_eq!(fetch.name, "WebFetch");
         assert_eq!(fetch.input, json!({"url": "https://example.com"}));
-        let other = host_tool(&json!({"kind": "think"}), Path::new("/work"));
+        let other = host_tool(
+            &json!({"kind": "think"}),
+            Path::new(ot_platform::abs!("/work")),
+        );
         assert_eq!((other.name.as_str(), other.input), ("think", json!({})));
     }
 }

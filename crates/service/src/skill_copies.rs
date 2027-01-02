@@ -361,7 +361,7 @@ mod tests {
         }
 
         fn copy(&self, index: usize) -> String {
-            let path = self.primaries[index].1.join(".claude/skills/x");
+            let path = self.primaries[index].1.join(".claude/skills").join("x");
             path.to_string_lossy().into_owned()
         }
 
@@ -543,6 +543,7 @@ mod tests {
         assert_eq!(found.copies[0].skill_file, None);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_symlink_in_one_copy_is_not_called_missing() {
         let f = Fixture::new(&[
@@ -638,6 +639,7 @@ mod tests {
         assert!(matches!(f.compare("nope.md"), Err(ApiError::NotFound(_))));
     }
 
+    #[cfg(unix)]
     #[test]
     fn refuses_a_file_outside_the_copies() {
         let f = Fixture::new(&[&[("SKILL.md", b"a\n", 1)], &[("SKILL.md", b"b\n", 1)]]);

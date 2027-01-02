@@ -53,7 +53,7 @@ async fn settings_round_trip_inherit_validate_and_announce_themselves() -> anyho
         .settings_worktrees_set(
             SettingsScope::Global,
             WorktreeSettingsPatch {
-                location: Patch::Set("/srv/worktrees".to_owned()),
+                location: Patch::Set(ot_platform::abs!("/srv/worktrees").to_owned()),
                 branch_prefix: Patch::Set("team".to_owned()),
                 submodules: Patch::Set(Submodules::Recursive),
                 inactive_days: Patch::Set(InactiveDays::Days(14)),
@@ -88,7 +88,10 @@ async fn settings_round_trip_inherit_validate_and_announce_themselves() -> anyho
     assert_eq!(over.effective.branch_prefix, "");
     assert_eq!(over.sources.branch_prefix, SettingSource::Repository);
     assert_eq!(over.effective.inactive_days, None);
-    assert_eq!(over.effective.location.as_deref(), Some("/srv/worktrees"));
+    assert_eq!(
+        over.effective.location.as_deref(),
+        Some(ot_platform::abs!("/srv/worktrees"))
+    );
     assert_eq!(
         next_change(&mut events).await?.change,
         Change::WorktreeSettingsChanged(scope)
@@ -317,15 +320,22 @@ async fn the_repositories_location_is_global_only_and_rides_the_worktree_state()
     );
 
     client
-        .settings_set(SettingsScope::Global, key, json!(" /srv/repos "))
+        .settings_set(
+            SettingsScope::Global,
+            key,
+            json!(format!(" {} ", ot_platform::abs!("/srv/repos"))),
+        )
         .await?;
     for scope in [SettingsScope::Global, SettingsScope::Repository(repo)] {
         let state = client.settings_worktrees_get(scope).await?;
         assert_eq!(
             state.repositories_location.stored.as_deref(),
-            Some("/srv/repos")
+            Some(ot_platform::abs!("/srv/repos"))
         );
-        assert_eq!(state.repositories_location.effective, "/srv/repos");
+        assert_eq!(
+            state.repositories_location.effective,
+            ot_platform::abs!("/srv/repos")
+        );
     }
 
     let relative = client

@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime};
 
+use anyhow::Context as _;
 use jsonrpsee::RpcModule;
 use ot_api::domain::{Chat, ChatAccess, Repository};
 use ot_api::{ChatSent, ComposerDraft, ComposerDraftTarget, OtApiServer as _, TriagePrepared};
@@ -25,7 +26,8 @@ impl Rig {
         let dir = tempfile::tempdir()?;
         let logs = dir.path().join("logs");
         std::fs::create_dir(&logs)?;
-        let home = std::env::var("HOME")?;
+        let home = ot_platform::home_dir().context("no home")?;
+        let home = home.display();
         std::fs::write(
             logs.join("otd.log"),
             format!("ERROR {home}/x ghp_a1B2c3D4e5F6g7H8i9J0k1 went wrong\n"),
@@ -33,7 +35,7 @@ impl Rig {
         let config = Config {
             model_dir: dir.path().join("no-model"),
             log_dir: Some(logs),
-            triage_source: format!("file://{}", source(dir.path()).display()),
+            triage_source: file_url(&source(dir.path())),
             ..Config::default()
         };
         let service = Service::open(&dir.path().join("otd.db"), config).await?;
@@ -54,6 +56,12 @@ impl Rig {
         let given = params(json!({ "chatId": chat.id, "prompt": "go", "driver": driver }))?;
         Ok(self.module.call("chat.send", given).await?)
     }
+}
+
+/// `path` as git takes it in a URL, a drive included.
+fn file_url(path: &Path) -> String {
+    let path = path.to_string_lossy().replace('\\', "/");
+    format!("file:///{}", path.trim_start_matches('/'))
 }
 
 /// A repository with one commit on `main`.
@@ -91,7 +99,8 @@ async fn a_triage_is_a_thread_that_waits_for_the_user() -> anyhow::Result<()> {
     let report = std::fs::read_to_string(folder.join("report.md"))?;
     assert!(report.contains(&ready.source), "{report}");
     assert!(report.contains("It hangs") && report.contains("went wrong"));
-    assert!(!report.contains(&std::env::var("HOME")?), "{report}");
+    let home = ot_platform::home_dir().context("no home")?;
+    assert!(!report.contains(&*home.to_string_lossy()), "{report}");
     assert!(!report.contains("ghp_a1B2"), "{report}");
 
     let chat = &ready.chat;

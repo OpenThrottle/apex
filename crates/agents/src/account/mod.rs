@@ -89,7 +89,7 @@ pub trait Host: Send + Sync {
     /// `path` with its symlinks resolved, for telling how a CLI was installed; `path` itself when
     /// that cannot be read.
     fn real_path(&self, path: &Path) -> PathBuf {
-        std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+        ot_platform::files::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
     }
 
     /// Run `program` with exactly `env` and stdin closed. `None` when it cannot start or outlives
@@ -138,7 +138,7 @@ impl Host for SystemHost {
         env: &[(OsString, OsString)],
         timeout: Duration,
     ) -> Option<CommandOutput> {
-        let mut command = tokio::process::Command::new(program);
+        let mut command = command(program, env);
         command
             .args(args)
             .env_clear()
@@ -167,7 +167,7 @@ impl Host for SystemHost {
         timeout: Duration,
     ) -> Option<String> {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
-        let mut command = tokio::process::Command::new(program);
+        let mut command = command(program, env);
         command
             .args(args)
             .env_clear()
@@ -198,10 +198,20 @@ impl Host for SystemHost {
     }
 }
 
+/// A command that starts `program` with `env`'s PATH.
+fn command(program: &Path, env: &[(OsString, OsString)]) -> tokio::process::Command {
+    ot_platform::program::command(program.as_os_str(), var(env, "PATH")).into()
+}
+
 fn var<'a>(env: &'a [(OsString, OsString)], name: &str) -> Option<&'a OsStr> {
     env.iter()
         .find(|(key, value)| key == name && !value.is_empty())
         .map(|(_, value)| value.as_os_str())
+}
+
+/// The home folder in `env`.
+fn home_of(env: &[(OsString, OsString)]) -> Option<PathBuf> {
+    ot_platform::home_from(|name| var(env, name).map(OsStr::to_owned))
 }
 
 /// The first non-empty line, cut to [`VERSION_MAX`].
@@ -263,7 +273,7 @@ pub async fn refused_version<H: Host>(
 fn codex_dir(env: &[(OsString, OsString)]) -> Option<PathBuf> {
     var(env, "CODEX_HOME")
         .map(PathBuf::from)
-        .or_else(|| var(env, "HOME").map(|home| Path::new(home).join(".codex")))
+        .or_else(|| home_of(env).map(|home| home.join(".codex")))
 }
 
 /// The environment `driver`'s run would get, as [`inspect`] and the cache key see it.
@@ -304,7 +314,7 @@ pub async fn inspect<H: Host>(
     let (install_method, update_command) = match (&path, binary) {
         (Some(path), Some(binary)) => {
             let real = host.real_path(path);
-            let home = var(&env, "HOME").map(PathBuf::from);
+            let home = home_of(&env);
             let method =
                 install_method::detect(&real, home.as_deref(), &capabilities.id, binary.name);
             let command = install_method::update_plan(&method, &capabilities.id, binary.name, path)
@@ -351,7 +361,7 @@ async fn account<H: Host>(
         .api_key_vars()
         .iter()
         .any(|name| var(env, name).is_some());
-    let home = var(env, "HOME").map(PathBuf::from);
+    let home = home_of(env);
     // The key's VALUE never reaches a probe: only its presence decides.
     let probe_env: Vec<_> = env
         .iter()
@@ -465,7 +475,7 @@ struct CacheKey {
 
 /// Variables whose value moves which account a run bills.
 const IDENTITY_DIRS: &[&str] = &[
-    "HOME",
+    ot_platform::HOME_VAR,
     "CODEX_HOME",
     "CLAUDE_CONFIG_DIR",
     "GROK_HOME",

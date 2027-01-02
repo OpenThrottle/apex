@@ -688,7 +688,7 @@ fn PageMain(view: SkillPageView, wide: bool, onsheet: EventHandler<()>) -> Eleme
                     }
                 }
                 if let Some(description) = &view.description {
-                    p { class: "pg-desc", "{description}" }
+                    p { class: "pg-desc", {crate::os_words::words(&description)} }
                 }
                 div { class: "pg-meta",
                     for (at , item) in view.meta.iter().enumerate() {

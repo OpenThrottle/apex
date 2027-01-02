@@ -151,7 +151,7 @@ pub async fn discard_prepared(
 
 async fn remove_folder(path: &Path) -> Result<(), GitError> {
     let doomed = path.to_owned();
-    let removed = tokio::task::spawn_blocking(move || std::fs::remove_dir_all(doomed))
+    let removed = tokio::task::spawn_blocking(move || ot_platform::files::remove_tree(&doomed))
         .await
         .unwrap_or_else(|err| Err(std::io::Error::other(err)));
     match removed {

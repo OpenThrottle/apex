@@ -29,7 +29,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
 fn repo(parent: &Path, name: &str, remote: Option<&str>) -> PathBuf {
     let dir = parent.join(name);
     std::fs::create_dir_all(&dir).expect("mkdir");
-    let dir = std::fs::canonicalize(&dir).expect("canonical");
+    let dir = ot_platform::files::canonicalize(&dir).expect("canonical");
     git(&dir, &["init", "-q", "-b", "main"]);
     std::fs::write(dir.join("a"), "a").expect("write");
     git(&dir, &["add", "a"]);
@@ -63,7 +63,7 @@ async fn daemon(dir: &Path, config: &str, identity: bool) -> anyhow::Result<Daem
 }
 
 fn path_str(path: &Path) -> String {
-    path.to_string_lossy().into_owned()
+    ot_client::domain::stored_path(path)
 }
 
 fn conflict<T: std::fmt::Debug>(result: &Result<T, ClientError>) -> Option<Conflict> {
@@ -258,7 +258,7 @@ async fn a_folder_that_is_not_a_repository_says_so_with_its_file_count() -> anyh
     std::fs::create_dir_all(plain.join("sub"))?;
     std::fs::write(plain.join("a.txt"), "a")?;
     std::fs::write(plain.join("sub/b.txt"), "b")?;
-    let plain = std::fs::canonicalize(plain)?;
+    let plain = ot_platform::files::canonicalize(plain)?;
 
     let result = client.repository_add_folder(path_str(&plain), None).await;
     assert!(is_code(&result, codes::NOT_A_REPOSITORY), "{result:?}");
@@ -282,7 +282,7 @@ async fn initialising_commits_what_gitignore_allows_on_the_configured_branch() -
     let client = otd.unix().await?;
     let plain = dir.path().join("fresh");
     std::fs::create_dir_all(&plain)?;
-    let plain = std::fs::canonicalize(plain)?;
+    let plain = ot_platform::files::canonicalize(plain)?;
     std::fs::write(plain.join("keep.txt"), "k")?;
     std::fs::write(plain.join("secret.env"), "s")?;
     std::fs::write(plain.join(".gitignore"), "*.env\n")?;
@@ -307,7 +307,7 @@ async fn initialising_without_a_gitignore_commits_everything_on_main() -> anyhow
     let client = otd.unix().await?;
     let plain = dir.path().join("fresh");
     std::fs::create_dir_all(&plain)?;
-    let plain = std::fs::canonicalize(plain)?;
+    let plain = ot_platform::files::canonicalize(plain)?;
     std::fs::write(plain.join("one"), "1")?;
     std::fs::write(plain.join("two"), "2")?;
 
@@ -328,7 +328,7 @@ async fn initialising_without_a_git_identity_is_a_clear_error_and_leaves_the_fol
     let plain = dir.path().join("fresh");
     std::fs::create_dir_all(&plain)?;
     std::fs::write(plain.join("one"), "1")?;
-    let plain = std::fs::canonicalize(plain)?;
+    let plain = ot_platform::files::canonicalize(plain)?;
 
     let result = client
         .repository_add_folder(path_str(&plain), Some(true))

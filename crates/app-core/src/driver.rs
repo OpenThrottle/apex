@@ -3515,7 +3515,8 @@ fn save_tabs(
 }
 
 /// Hands `path` to macOS `open` (`-R` reveals it in Finder, `-t` opens it in the default text
-/// editor). Elsewhere there is no such tool, so it is logged and dropped.
+/// editor). Windows has Explorer and the default program for them, and a text file's default is its
+/// editor. Elsewhere there is no such tool, so it is logged and dropped.
 pub(crate) fn open_with_system(flags: &'static [&'static str], path: String) {
     #[cfg(target_os = "macos")]
     {
@@ -3529,7 +3530,22 @@ pub(crate) fn open_with_system(flags: &'static [&'static str], path: String) {
             }
         });
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        tokio::task::spawn_blocking(move || {
+            let opened = if flags.contains(&"-R") {
+                ot_platform::windows::shell::reveal(std::path::Path::new(&path))
+            } else if flags.contains(&"-t") {
+                ot_platform::windows::shell::edit(std::path::Path::new(&path))
+            } else {
+                ot_platform::windows::shell::open(std::path::Path::new(&path))
+            };
+            if let Err(error) = opened {
+                tracing::warn!(target: "ot::platform", %path, %error, "could not open the path");
+            }
+        });
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         let _ = flags;
         tracing::info!(target: "ot::platform", %path, "no file manager to open a path in");

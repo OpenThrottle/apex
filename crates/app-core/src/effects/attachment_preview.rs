@@ -163,6 +163,13 @@ fn write_copy(id: AttachmentId, name: &str, bytes: &[u8]) -> std::io::Result<Pat
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     options.open(&path)?.write_all(bytes)?;
+    // Windows' form of a quarantine: the mark of a file from the internet.
+    #[cfg(windows)]
+    {
+        let mut mark = path.clone().into_os_string();
+        mark.push(":Zone.Identifier");
+        std::fs::write(mark, "[ZoneTransfer]\r\nZoneId=3\r\n")?;
+    }
     #[cfg(target_os = "macos")]
     std::process::Command::new("/usr/bin/xattr")
         .args(["-w", "com.apple.quarantine", "0081;00000000;OpenThrottle;"])
@@ -178,9 +185,8 @@ fn write_copy(id: AttachmentId, name: &str, bytes: &[u8]) -> std::io::Result<Pat
     Ok(path)
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt as _;
 
     use super::*;
 
@@ -192,8 +198,8 @@ mod tests {
         let path = write_copy(id, "run.command", b"echo hi")?;
         assert_eq!(std::fs::read(&path)?, b"echo hi");
         assert_eq!(
-            std::fs::metadata(&path)?.permissions().mode() & 0o777,
-            0o600
+            ot_platform::files::mode(&std::fs::metadata(&path)?),
+            cfg!(unix).then_some(0o600)
         );
         if let Some(folder) = path.parent() {
             std::fs::remove_dir_all(folder)?;

@@ -256,7 +256,10 @@ async fn replay_through_process(scenario: &str) -> anyhow::Result<Vec<AgentEvent
         stdout.display(),
         recording.exit_code.unwrap_or(143)
     );
-    let spec = spec("/bin/sh", vec!["-c".into(), script.into()]);
+    let spec = spec(
+        &ot_platform::shell::sh_here().to_string_lossy(),
+        vec!["-c".into(), script.into()],
+    );
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     ot_agents::process::run(&ClineDriver::default(), spec, tx, None).await?;
     let mut events = Vec::new();
