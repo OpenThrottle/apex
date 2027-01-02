@@ -606,6 +606,10 @@ top-level `tests/*.rs` file: each of those is its own test binary (`cargo xtask 
   outlives an `otd` restart. The run is `WAITING`, its timeout paused, while a living `ot ask` waits on an open question.
   `commandRuns.answer` is for local callers and devices with `operate`, never an agent; `ot automation questions` and
   `ot automation answer` are its shell form (`ot schedule` is a hidden alias of `ot automation`). Other choices under a known name are a changed step.
+  `ot state get|set|delete|list` (`state.rs` there, plan 01a2cfe3) keeps text from one run to the next, per automation:
+  `automation.state.*` (`automation_state.rs` in `service` and `store`, which checks the limits in the write's
+  transaction). Local callers write it, a paired device may read it, an agent has none of it. Only a run this process has
+  may use its automation's; it goes with `delete_automation`. Never log a value: `SavedValue`'s `Debug` has its size only.
   `ot thread start|send` and `ot chat create|send` in a script pass the run's id (`TurnSettings::command_run_id`), which
   makes a chat they start the run's (`Chat::command_run_id`, and so of what its agent delegates; `commandRuns.chats`
   lists them). `Store::access_ceiling` holds it to the automation's `agent_access`, a webhook's run through
@@ -642,6 +646,11 @@ top-level `tests/*.rs` file: each of those is its own test binary (`cargo xtask 
   queue, or parallel up to a limit then queue), under one lock held until the run is written. A run that waits is
   a `QUEUED` row with `waits_turn` set and no chat, turn, checkout or process (`store`'s `automation_queue.rs`), so
   it outlives `otd`; each tick starts those whose turn has come, with the automation's settings as they are then.
+  `automations.maxConcurrent` (1 to 20, not set by default, never written by an agent; plan 01a2cfe3) bounds the runs of all
+  automations together, in the same file: prompts and commands queued to start or running count, those waiting on
+  `ot ask`, a permission or a question do not, nor do loops and chats. A run it holds back waits, oldest first, whatever its overlap
+  (an automation set to skip has one waiting at most); "Run now" ignores it. A usage-limited run's continuation is started by its
+  chat's job, so `Dispatch` asks `admit_resume` first; held, it is the one waiting run with a chat and a turn.
   Two triggers need no webhook (plan a499dbeb): `issueOpened` and `pullRequestOpened` (`AutomationSpec`; their runs'
   triggers are `issue` and `pullRequest`), each on the one repository of the automation's workspace, with `authors`
   (`me` by default, `meAnd` names, `anyone`), `labels` (any one of them) and, for pull requests, `checkOut` and

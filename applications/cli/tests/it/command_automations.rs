@@ -17,6 +17,7 @@ use crate::ask::asking;
 use crate::automation_runs::said;
 use crate::bins;
 use crate::loop_cmd::PATIENCE;
+use crate::state::git;
 use crate::step::{Rig, gone, read};
 
 const DOC: &str = include_str!("../../../../docs/command-automations.md");
@@ -379,6 +380,40 @@ async fn the_bash_example_runs_as_the_docs_and_the_skill_have_it() -> anyhow::Re
     Ok(())
 }
 
+#[tokio::test]
+async fn the_state_example_runs_as_the_docs_and_the_skill_have_it() -> anyhow::Result<()> {
+    let script = example(DOC, "new-commits.sh")?;
+    assert_eq!(example(SKILL, "new-commits.sh")?, script);
+    let rig = Rig::start().await?;
+    std::fs::write(rig.work.join("new-commits.sh"), script)?;
+    stand_in(&rig.work, "report.sh")?;
+    git(&rig.work, &["init", "-q", "-b", "main"])?;
+    let automation = rig
+        .automation("Commits", &with_ot("bash new-commits.sh")?, &every_day())
+        .await?;
+    let id = create(&rig, automation).await?;
+    let (mut before, mut reports) = (String::new(), String::new());
+    for name in ["first", "second"] {
+        git(&rig.work, &["commit", "-q", "--allow-empty", "-m", name])?;
+        let run = rig.client.automation_run_now(id, None).await?.run;
+        completed(&rig, &run).await?;
+        let cursor = ["state", "get", "cursor", "--automation", "commits"];
+        let head = said(&rig, &cursor).await?;
+        assert_ne!(head, before);
+        reports.push_str(&format!("report.sh {before} {head}\n"));
+        assert_eq!(read(&rig.work, "ran")?, reports.as_bytes());
+        before = head;
+    }
+    let run = rig.client.automation_run_now(id, None).await?.run;
+    let log = completed(&rig, &run).await?;
+    assert!(
+        log.contains(&format!("Nothing new since {before}")),
+        "{log}"
+    );
+    assert_eq!(read(&rig.work, "ran")?, reports.as_bytes());
+    Ok(())
+}
+
 /// An agent that answers every message with the same words.
 const AGENT: &str = r#"
 echo turn >> turns
@@ -449,7 +484,7 @@ fn the_docs_and_the_skill_name_both_triggers_and_every_item_field() {
         for word in fields.chain(&["issueOpened", "pullRequestOpened", "issue", "pullRequest"]) {
             assert!(text.contains(&format!("`{word}`")), "{name}: {word}");
         }
-        for command in ["ot run subject", "ot run tag"] {
+        for command in ["ot run subject", "ot run tag", "ot state get"] {
             assert!(text.contains(command), "{name}: {command}");
         }
     }

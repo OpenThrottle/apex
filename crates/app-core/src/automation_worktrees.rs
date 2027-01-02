@@ -677,12 +677,14 @@ fn prune_notice(branches: &[PrunedBranch]) -> String {
     }
 }
 
-/// "0 bytes", "512 KB", "12.4 MB", "1.2 GB".
+/// "0 bytes", "1 byte", "512 KB", "12.4 MB", "1.2 GB".
 #[must_use]
 pub fn format_bytes(bytes: u64) -> String {
     const KB: f64 = 1024.0;
     let value = bytes as f64;
-    if bytes < 1024 {
+    if bytes == 1 {
+        "1 byte".to_owned()
+    } else if bytes < 1024 {
         format!("{bytes} bytes")
     } else if value < KB * KB {
         format!("{} KB", bytes.div_ceil(1024))

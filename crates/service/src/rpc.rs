@@ -5,6 +5,7 @@ use std::path::Path;
 use jsonrpsee::PendingSubscriptionSink;
 use jsonrpsee::core::{SubscriptionResult, async_trait};
 use ot_api::OpenCommandQuestion;
+use ot_api::SavedValue;
 use ot_api::TriagePrepared;
 use ot_api::domain::secret_file_reference;
 use ot_api::domain::{
@@ -52,41 +53,41 @@ use ot_api::domain::{
 use ot_api::{
     AgentSessionChange, AgentWork, AllowedCommandGrant, ApiError, AttachmentData,
     AutomationGrantOffer, AutomationListChanged, AutomationListItem, AutomationPreview,
-    AutomationRunStarted, AutomationWorktree, AutomationWorktreeSize, Base64Bytes,
-    BrowserAgentOwner, BrowserAgentTabReport, BrowserAgentTabs, BrowserEndpoint, BrowserFound,
-    BrowserImportSites, BrowserImportSource, BrowserImported, BrowserInput, BrowserOpened,
-    BrowserProfile, BrowserStatus, BrowserTab, BrowserTabs, BrowserViewport, CHILD_STARTED_EVENT,
-    ChainDetail, ChainPlan, ChainSettingsPatch, Change, ChatAppCall, ChatAppResolution,
-    ChatAppResource, ChatFindResult, ChatFindTurn, ChatSent, ChatSession, ChatStreamEvent,
-    ChatTurnEvents, ChatTurnsPage, CheckoutFiles, ChildStarted, CommandAsk, CommandAskState,
-    CommandLogPage, CommandRunDetail, CommandRunEvent, CommandStepCall, CommandStepEnd,
-    CommandStepOutput, CommandStepStart, Conflict, ContextImage, ContextItemSummary, Cursor,
-    DaemonInfo, DelegateTarget, DirectoryListing, Endpoints, FeedKind, FeedPage, FileSearchParams,
-    FileSearchResult, ForgeCredentialStatus, ForgeCredentialUpdate, HostStats, IdMatch,
-    IssueCredentialStatus, IssueCredentialUpdate, IssueList, IssuedAgentClient, IssuesStatus,
-    KeepAwakeSetting, KeepAwakeSettingUpdate, LocalEndpointConfig, LocalEndpointState,
-    LocalEndpointUpdate, LocalModelsTest, LoopChildren, LoopDelegated, LoopSettingsPatch,
-    LoopStartOutcome, LoopStarted, LoopsOverview, McpCatalogEntry, McpDuplicates, McpImportPick,
-    McpImportScan, McpImported, McpInstancePatch, McpInstanceRef, McpInstanceState,
-    McpOAuthStarted, McpResolved, McpSecretSaved, ModelCacheInfo, ModelFetchEvent, ModelFetchStart,
-    ModelStatus, NewAgentClient, NewBrowserProfile, NewChatSecret, NewMcpInstance, NewWorktree,
-    NextTask, OnePasswordStatus, OnePasswordUpdate, OtApiServer, Page, PairedDevice, PairedDevices,
-    PairingInvite, PathInfo, PathUpdate, Permission, PermissionStatus, PhoneAccess,
-    PhoneAccessUpdate, PlanContext, PlanPage, ProjectAvatar, ProjectSummary, PrunedBranch,
-    PushConfirmation, RecordedVisual, RelayAccess, RelayUpdate, RepositoryActivity,
-    RepositoryGrantOffer, RepositoryPullStatus, RepositorySkills, ResolvedItem, RetentionPreview,
-    RpcResult, RunSettled, RunTarget, SKILL_USAGE_MAX_DAYS, ScreenshotData, SecretCheck,
-    SessionActivity, SessionContext, SessionCost, SessionImportProgress, SessionImportRequest,
-    SessionImportScan, SessionSettings, SessionTarget, SessionToolCall, SettingEntry,
-    SettingsOverrides, SkillCatalog, SkillFileComparison, SkillFolder, SkillUsageDetail,
-    SkillUsageSummary, SourceControlStatus, StorageReclaimed, StorageUsage, TerminalForeground,
-    TerminalId, TerminalScreenText, TerminalSearchResult, TerminalSummary, TerminalUrlTarget,
-    TextGenConfig, TextGenState, TextGenTest, TextGenUpdate, TurnSettings, UpdateStatus,
-    UsageSummary, Uuid, WakeSetting, WakeSettingUpdate, WebhookRelayStatus, WebhookRelayUpdate,
-    WorktreeCleanupEntry, WorktreeCleanupEvent, WorktreePrepared, WorktreeRemoval,
-    WorktreeSettingsState, automation_runs_limit, chat_page_limit, chat_turns_limit,
-    cleanup_log_limit, feed_page_limit, id_resolve_limit, item_resolve_ids, plan_page_limit,
-    skill_calls_limit,
+    AutomationRunStarted, AutomationStateEntry, AutomationStateOf, AutomationWorktree,
+    AutomationWorktreeSize, Base64Bytes, BrowserAgentOwner, BrowserAgentTabReport,
+    BrowserAgentTabs, BrowserEndpoint, BrowserFound, BrowserImportSites, BrowserImportSource,
+    BrowserImported, BrowserInput, BrowserOpened, BrowserProfile, BrowserStatus, BrowserTab,
+    BrowserTabs, BrowserViewport, CHILD_STARTED_EVENT, ChainDetail, ChainPlan, ChainSettingsPatch,
+    Change, ChatAppCall, ChatAppResolution, ChatAppResource, ChatFindResult, ChatFindTurn,
+    ChatSent, ChatSession, ChatStreamEvent, ChatTurnEvents, ChatTurnsPage, CheckoutFiles,
+    ChildStarted, CommandAsk, CommandAskState, CommandLogPage, CommandRunDetail, CommandRunEvent,
+    CommandStepCall, CommandStepEnd, CommandStepOutput, CommandStepStart, Conflict, ContextImage,
+    ContextItemSummary, Cursor, DaemonInfo, DelegateTarget, DirectoryListing, Endpoints, FeedKind,
+    FeedPage, FileSearchParams, FileSearchResult, ForgeCredentialStatus, ForgeCredentialUpdate,
+    HostStats, IdMatch, IssueCredentialStatus, IssueCredentialUpdate, IssueList, IssuedAgentClient,
+    IssuesStatus, KeepAwakeSetting, KeepAwakeSettingUpdate, LocalEndpointConfig,
+    LocalEndpointState, LocalEndpointUpdate, LocalModelsTest, LoopChildren, LoopDelegated,
+    LoopSettingsPatch, LoopStartOutcome, LoopStarted, LoopsOverview, McpCatalogEntry,
+    McpDuplicates, McpImportPick, McpImportScan, McpImported, McpInstancePatch, McpInstanceRef,
+    McpInstanceState, McpOAuthStarted, McpResolved, McpSecretSaved, ModelCacheInfo,
+    ModelFetchEvent, ModelFetchStart, ModelStatus, NewAgentClient, NewBrowserProfile,
+    NewChatSecret, NewMcpInstance, NewWorktree, NextTask, OnePasswordStatus, OnePasswordUpdate,
+    OtApiServer, Page, PairedDevice, PairedDevices, PairingInvite, PathInfo, PathUpdate,
+    Permission, PermissionStatus, PhoneAccess, PhoneAccessUpdate, PlanContext, PlanPage,
+    ProjectAvatar, ProjectSummary, PrunedBranch, PushConfirmation, RecordedVisual, RelayAccess,
+    RelayUpdate, RepositoryActivity, RepositoryGrantOffer, RepositoryPullStatus, RepositorySkills,
+    ResolvedItem, RetentionPreview, RpcResult, RunSettled, RunTarget, SKILL_USAGE_MAX_DAYS,
+    ScreenshotData, SecretCheck, SessionActivity, SessionContext, SessionCost,
+    SessionImportProgress, SessionImportRequest, SessionImportScan, SessionSettings, SessionTarget,
+    SessionToolCall, SettingEntry, SettingsOverrides, SkillCatalog, SkillFileComparison,
+    SkillFolder, SkillUsageDetail, SkillUsageSummary, SourceControlStatus, StorageReclaimed,
+    StorageUsage, TerminalForeground, TerminalId, TerminalScreenText, TerminalSearchResult,
+    TerminalSummary, TerminalUrlTarget, TextGenConfig, TextGenState, TextGenTest, TextGenUpdate,
+    TurnSettings, UpdateStatus, UsageSummary, Uuid, WakeSetting, WakeSettingUpdate,
+    WebhookRelayStatus, WebhookRelayUpdate, WorktreeCleanupEntry, WorktreeCleanupEvent,
+    WorktreePrepared, WorktreeRemoval, WorktreeSettingsState, automation_runs_limit,
+    chat_page_limit, chat_turns_limit, cleanup_log_limit, feed_page_limit, id_resolve_limit,
+    item_resolve_ids, plan_page_limit, skill_calls_limit,
 };
 use ot_api::{
     AutomationField, FieldError, ItemSourceInfo, ItemTestResult, RunSubjectName, WebhookCreated,
@@ -8358,6 +8359,38 @@ impl OtApiServer for Service {
             .tag_command_run(run_id, &tags, remove, self.now())
             .await
             .map_err(store_error)?)
+    }
+
+    async fn automation_state_get(
+        &self,
+        of: AutomationStateOf,
+        key: String,
+    ) -> RpcResult<Option<SavedValue>> {
+        self.state_get(of, &key).await
+    }
+
+    async fn automation_state_list(
+        &self,
+        of: AutomationStateOf,
+    ) -> RpcResult<Vec<AutomationStateEntry>> {
+        self.state_list(of).await
+    }
+
+    async fn automation_state_set(
+        &self,
+        of: AutomationStateOf,
+        key: String,
+        value: SavedValue,
+    ) -> RpcResult<()> {
+        self.state_set(of, &key, &value).await
+    }
+
+    async fn automation_state_delete(&self, of: AutomationStateOf, key: String) -> RpcResult<()> {
+        self.state_delete(of, &key).await
+    }
+
+    async fn automation_state_clear(&self, id: AutomationId) -> RpcResult<()> {
+        self.state_clear(id).await
     }
 
     async fn command_runs_chats(&self, run_id: AutomationRunId) -> RpcResult<Vec<ChatListItem>> {

@@ -677,6 +677,12 @@ pub(crate) const AGENT_DENIED: &[&str] = &[
     "commandRuns.setSubject",
     "commandRuns.startStep",
     "commandRuns.tag",
+    // What a script keeps between runs is its automation's (plan 01a2cfe3, B4).
+    "automation.state.clear",
+    "automation.state.delete",
+    "automation.state.get",
+    "automation.state.list",
+    "automation.state.set",
     // What a run printed is the user's: it may hold anything their own shell can read.
     "commandRuns.event",
     "commandRuns.get",
@@ -1033,6 +1039,8 @@ pub(crate) const DEVICE_READ: &[&str] = &[
     "automation.preview",
     "automation.runTags",
     "automation.runs",
+    "automation.state.get",
+    "automation.state.list",
     "automation.subscribeList",
     "automation.worktreeSizes",
     "automation.worktrees",
@@ -1466,6 +1474,9 @@ pub(crate) const DEVICE_ADMIN: &[&str] = &[
     "commandRuns.setSubject",
     "commandRuns.startStep",
     "commandRuns.tag",
+    "automation.state.clear",
+    "automation.state.delete",
+    "automation.state.set",
     "automation.createWebhook",
     "automation.deliveries",
     "automation.fireWebhook",
@@ -1723,19 +1734,32 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_command_runs_steps_are_refused_to_every_device() -> anyhow::Result<()> {
-        use ot_api::domain::{AutomationRunId, DeviceId, DevicePreset};
+    async fn a_command_runs_steps_and_state_are_not_for_a_device_to_write() -> anyhow::Result<()> {
+        use ot_api::domain::{AutomationId, AutomationRunId, DeviceId, DevicePreset};
         let (_dir, service) = service().await?;
         let full = service.methods_for_device(DeviceId::new_v7(), DevicePreset::Full.scopes());
         let step = serde_json::json!({
             "runId": AutomationRunId::new_v7(), "name": "a", "command": "b", "pid": 1,
         });
         let end = serde_json::json!({"kind": "failed", "exitCode": 1});
+        let of = serde_json::json!({"kind": "automation", "id": AutomationId::new_v7()});
         for (method, params) in [
             ("commandRuns.startStep", serde_json::json!({"step": step})),
             (
                 "commandRuns.endStep",
                 serde_json::json!({"step": step, "end": end}),
+            ),
+            (
+                "automation.state.set",
+                serde_json::json!({"of": of, "key": "k", "value": "v"}),
+            ),
+            (
+                "automation.state.delete",
+                serde_json::json!({"of": of, "key": "k"}),
+            ),
+            (
+                "automation.state.clear",
+                serde_json::json!({"id": of["id"]}),
             ),
         ] {
             let request = serde_json::json!({

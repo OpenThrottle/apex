@@ -75,6 +75,9 @@ pub(crate) struct CommandArgs {
     /// New pull requests start it, and `command` is the prompt it sends, in a new worktree.
     #[arg(long)]
     pull_requests: bool,
+    /// Each run gets a new worktree, so runs of two automations do not wait for one checkout.
+    #[arg(long, conflicts_with = "pull_requests")]
+    new_worktree: bool,
 }
 
 /// `ot verify-command`: an approved automation that runs a command, as the user makes one in the app.
@@ -124,6 +127,9 @@ pub(crate) fn command(args: &CommandArgs) -> anyhow::Result<()> {
             });
             new["overlap"] = json!({ "kind": "queue" });
             new["tags"] = json!(["review"]);
+        }
+        if args.new_worktree {
+            new["workspace"] = json!({ "kind": "newWorktree", "repositoryId": repository_id });
         }
         let new = serde_json::from_value(new).context("the automation's draft")?;
         client

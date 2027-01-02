@@ -66,6 +66,7 @@ use ot_client::{
     TurnSettings, UsageSummary, WakeSetting, WakeSettingUpdate, WorktreeCleanupEntry,
     WorktreeCleanupEvent, WorktreeRemoval, WorktreeSettingsState, codes,
 };
+use ot_client::{AutomationStateEntry, AutomationStateOf, SavedValue};
 use ot_client::{TaskChanges, TaskReview};
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -2813,6 +2814,26 @@ pub trait AppClient: Send + Sync + 'static {
         repository_id: RepositoryId,
         trigger: ot_client::domain::AutomationRunTrigger,
     ) -> impl Future<Output = Fallible<ot_client::ItemSourceInfo>> + Send;
+    /// What the automation's scripts keep between runs, by key (`automation.state.list`).
+    fn automation_saved_state(
+        &self,
+        automation_id: AutomationId,
+    ) -> impl Future<Output = Fallible<Vec<AutomationStateEntry>>> + Send;
+    /// One key's value, `None` when there is no such key (`automation.state.get`).
+    fn automation_saved_value(
+        &self,
+        automation_id: AutomationId,
+        key: String,
+    ) -> impl Future<Output = Fallible<Option<SavedValue>>> + Send;
+    fn delete_automation_saved_value(
+        &self,
+        automation_id: AutomationId,
+        key: String,
+    ) -> impl Future<Output = Fallible<()>> + Send;
+    fn clear_automation_saved_state(
+        &self,
+        automation_id: AutomationId,
+    ) -> impl Future<Output = Fallible<()>> + Send;
     /// A ping each time the automation's deliveries change (`automation.subscribeDeliveries`).
     fn subscribe_deliveries(
         &self,
@@ -7159,6 +7180,38 @@ impl AppClient for ot_client::Client {
         trigger: ot_client::domain::AutomationRunTrigger,
     ) -> Fallible<ot_client::ItemSourceInfo> {
         OtApiClient::automation_item_source(self, repository_id, trigger)
+            .await
+            .map_err(failure)
+    }
+
+    async fn automation_saved_state(
+        &self,
+        automation_id: AutomationId,
+    ) -> Fallible<Vec<AutomationStateEntry>> {
+        let of = AutomationStateOf::Automation { id: automation_id };
+        self.automation_state_list(of).await.map_err(failure)
+    }
+
+    async fn automation_saved_value(
+        &self,
+        automation_id: AutomationId,
+        key: String,
+    ) -> Fallible<Option<SavedValue>> {
+        let of = AutomationStateOf::Automation { id: automation_id };
+        self.automation_state_get(of, key).await.map_err(failure)
+    }
+
+    async fn delete_automation_saved_value(
+        &self,
+        automation_id: AutomationId,
+        key: String,
+    ) -> Fallible<()> {
+        let of = AutomationStateOf::Automation { id: automation_id };
+        self.automation_state_delete(of, key).await.map_err(failure)
+    }
+
+    async fn clear_automation_saved_state(&self, automation_id: AutomationId) -> Fallible<()> {
+        self.automation_state_clear(automation_id)
             .await
             .map_err(failure)
     }

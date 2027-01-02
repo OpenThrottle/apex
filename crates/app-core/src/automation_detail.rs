@@ -28,7 +28,7 @@ use crate::automation_runs::{AutomationRunRowView, ThreadTitle, run_row};
 use crate::automation_worktrees::{self, AutomationWorktreeInput, AutomationWorktrees};
 use crate::automations::{
     APPROVE_FIRST, AWAITING_APPROVAL, AutomationNoteView, AutomationSetup, AutomationWrite,
-    last_run_view, next_run_label, relative_time, timing_in,
+    last_run_view, next_run_label, relative_time, timing_in, wait_note,
 };
 use crate::catalog::Catalog;
 use crate::client::{ClientFailure, FailureKind};
@@ -48,6 +48,7 @@ use crate::toasts::{RetryTarget, Toast};
 mod deliveries;
 mod run;
 mod run_log;
+mod saved_state;
 mod worktrees;
 
 pub use deliveries::{
@@ -60,6 +61,10 @@ pub use run::{
     CommandRunWrite, CommandStepView,
 };
 pub(crate) use run::{CommandRunScreen, RunContext};
+pub use saved_state::{
+    AutomationSavedKeyView, AutomationSavedStateConfirmView, AutomationSavedStateView,
+    SavedStateInput, SavedStateUpdate, SavedStateWrite,
+};
 pub use worktrees::{
     AutomationDetailWorktreeRowView, AutomationWorktreeConfirmView, AutomationWorktreesTabView,
 };
@@ -89,10 +94,18 @@ pub enum AutomationDetailTab {
     Worktrees,
     /// A webhook automation's recorded deliveries and what became of each (plan 01a2a1b8).
     Deliveries,
+    /// What its scripts keep between runs; only while there is some.
+    SavedState,
 }
 
 impl AutomationDetailTab {
-    pub const ALL: [Self; 4] = [Self::Runs, Self::Deliveries, Self::Prompt, Self::Worktrees];
+    pub const ALL: [Self; 5] = [
+        Self::Runs,
+        Self::Deliveries,
+        Self::Prompt,
+        Self::Worktrees,
+        Self::SavedState,
+    ];
 
     #[must_use]
     pub const fn label(self) -> &'static str {
@@ -101,6 +114,7 @@ impl AutomationDetailTab {
             Self::Prompt => "Prompt",
             Self::Worktrees => "Worktrees",
             Self::Deliveries => "Deliveries",
+            Self::SavedState => "Saved state",
         }
     }
 
@@ -137,6 +151,10 @@ pub enum AutomationDetailInput {
     /// A row of the Deliveries tab: show it in full.
     SelectDelivery {
         id: String,
+    },
+    /// The Saved state tab: open a key, delete one, clear all.
+    SavedState {
+        input: SavedStateInput,
     },
 }
 
@@ -216,6 +234,11 @@ pub enum Event {
     Worktrees {
         automation_id: AutomationId,
         event: automation_worktrees::Event,
+    },
+    /// An answer for an automation's Saved state tab; one for another automation's is dropped.
+    SavedState {
+        automation_id: AutomationId,
+        update: SavedStateUpdate,
     },
 }
 
@@ -312,7 +335,8 @@ pub struct AutomationDetailView {
     pub runs_warning: Option<AutomationRunsWarningView>,
     /// Under the title: the check for new issues or pull requests fails, why, and since when.
     pub watch_warning: Option<AutomationRunsWarningView>,
-    /// "23 issues wait for a run: at most 20 start in an hour."
+    /// "23 issues wait for a run: at most 20 start in an hour.", or else what its next run in line
+    /// waits for.
     pub waiting_note: Option<String>,
     /// Run now of an automation that issues or pull requests start: pick which.
     pub item_picker: Option<AutomationItemPickerView>,
@@ -324,6 +348,8 @@ pub struct AutomationDetailView {
     pub worktrees_tab: AutomationWorktreesTabView,
     /// The Deliveries tab; `None` unless the automation is an "On webhook" one.
     pub deliveries_tab: Option<AutomationDeliveriesTabView>,
+    /// The Saved state tab; `None` while its scripts keep nothing.
+    pub saved_state_tab: Option<AutomationSavedStateView>,
     /// The inspector under its Enabled switch (`enabled`, `can_toggle`): Next runs, Where it
     /// runs, Agent and Options.
     pub inspector: Vec<AutomationInspectorSectionView>,
@@ -437,6 +463,8 @@ pub struct AutomationDetailScreen {
     worktrees: AutomationWorktrees,
     /// The Deliveries tab of a webhook automation.
     deliveries: deliveries::Deliveries,
+    /// The Saved state tab.
+    saved: saved_state::SavedState,
     /// A minute's wait is on its way (its token is `tick`), to read the last check again.
     ticking: bool,
     tick: u64,
@@ -474,6 +502,7 @@ impl AutomationDetailScreen {
             next_runs: NextRuns::Waiting,
             worktrees: AutomationWorktrees::for_automation(automation_id),
             deliveries: deliveries::Deliveries::default(),
+            saved: saved_state::SavedState::default(),
             ticking: false,
             tick: 0,
         }
@@ -498,6 +527,7 @@ impl AutomationDetailScreen {
         self.worktrees.set_online(online);
         if !online {
             self.deliveries.set_offline();
+            self.saved.set_offline();
             self.loading = false;
             self.runs_loading = false;
             self.working = None;
@@ -540,6 +570,7 @@ impl AutomationDetailScreen {
         // Read with the rest, so the tab's count is there before the tab is opened.
         effects.extend(self.worktrees.update(automation_worktrees::Event::Opened));
         effects.extend(self.deliveries_effects());
+        effects.extend(self.load_saved_state());
         effects
     }
 
@@ -777,6 +808,19 @@ impl AutomationDetailScreen {
                 self.select_delivery(&id);
                 Vec::new()
             }
+            Event::Input(AutomationDetailInput::SavedState { input }) => {
+                self.saved_state_input(input)
+            }
+            Event::SavedState {
+                automation_id,
+                update,
+            } => {
+                if automation_id == self.automation_id {
+                    self.saved_state_updated(update)
+                } else {
+                    Vec::new()
+                }
+            }
             Event::DeliveriesLoaded { rows } => {
                 self.deliveries_loaded(rows);
                 Vec::new()
@@ -928,17 +972,23 @@ impl AutomationDetailScreen {
             tab: self.tab,
             runs_warning: self.runs_warning(block.as_deref()),
             watch_warning: self.watch_warning(now),
-            waiting_note: self.waiting_note(),
+            waiting_note: self.waiting_note().or_else(|| self.run_wait_note()),
             item_picker: None,
             read_only_note: self.read_only().map(|reason| format!("{reason}.")),
             prompt_tab: self.prompt_tab(change.as_deref()),
             worktrees_tab: worktrees::tab_view(&self.worktrees, draft, self.online, now),
             deliveries_tab: self.deliveries_tab(now),
+            saved_state_tab: self.saved_state_tab(&name, now),
             inspector: self.inspector(cx, now),
             inspector_open: true,
             confirming_delete: self.confirming_delete,
             delete_confirm_message: format!(
-                "Delete “{name}”? It stops firing. Its runs and threads stay."
+                "Delete “{name}”? It stops firing. Its runs and threads stay{}.",
+                if self.saved.count().is_some() {
+                    ", and its saved state is deleted"
+                } else {
+                    ""
+                }
             ),
             name,
             enabled: automation.is_some_and(|s| s.enabled),
@@ -1109,6 +1159,14 @@ impl AutomationDetailScreen {
         }
     }
 
+    /// What the run next in line waits for, whole: the runs table has room for its first words only.
+    fn run_wait_note(&self) -> Option<String> {
+        let last = self.item.as_ref().and_then(|i| i.last_run.as_ref());
+        // Newest first, so the last one that waits goes next.
+        let next = self.runs.iter().rev().chain(last).find_map(wait_note)?;
+        Some(format!("{next}."))
+    }
+
     fn next_run_pill(&self, now: i64) -> AutomationNoteView {
         let Some(automation) = self.item.as_ref().map(|i| &i.automation) else {
             return AutomationNoteView {
@@ -1116,16 +1174,18 @@ impl AutomationDetailScreen {
                 tone: Tone::Neutral,
             };
         };
-        let running = self.runs.first().is_some_and(|r| r.status.is_open())
-            || self
-                .item
-                .as_ref()
-                .and_then(|i| i.last_run.as_ref())
-                .is_some_and(|r| r.status.is_open());
+        let last = self.item.as_ref().and_then(|i| i.last_run.as_ref());
+        let mut open = self.runs.iter().chain(last).filter(|r| r.status.is_open());
+        let (running, waiting) = (
+            open.clone().any(|r| wait_note(r).is_none()),
+            open.next().is_some(),
+        );
         let (text, tone) = if self.is_pending() {
             (AWAITING_APPROVAL.to_owned(), Tone::Warning)
         } else if running {
             ("Running now".to_owned(), Tone::Active)
+        } else if waiting {
+            ("Waiting its turn".to_owned(), Tone::Neutral)
         } else {
             let tone = if automation.enabled && automation.next_fire_at.is_some() {
                 Tone::Active
@@ -1176,7 +1236,14 @@ impl AutomationDetailScreen {
         }
         meta.push(item.last_run.as_ref().map_or_else(
             || "Never run".to_owned(),
-            |run| format!("Last ran {}", last_run_view(run, now).when_label),
+            |run| {
+                let when = last_run_view(run, now).when_label;
+                if wait_note(run).is_some() {
+                    format!("Queued {when}")
+                } else {
+                    format!("Last ran {when}")
+                }
+            },
         ));
         if let Some(watch) = self.watch() {
             meta.push(last_checked(watch, now));
@@ -1187,7 +1254,11 @@ impl AutomationDetailScreen {
     fn tabs(&self) -> Vec<UnderlineTabView> {
         AutomationDetailTab::ALL
             .into_iter()
-            .filter(|tab| *tab != AutomationDetailTab::Deliveries || self.is_webhook())
+            .filter(|tab| match tab {
+                AutomationDetailTab::Deliveries => self.is_webhook(),
+                AutomationDetailTab::SavedState => self.saved.count().is_some(),
+                _ => true,
+            })
             .map(|tab| {
                 let selected = tab == self.tab;
                 match tab {
@@ -1215,6 +1286,9 @@ impl AutomationDetailScreen {
                             .then(|| u32::try_from(self.deliveries.rows.len()).unwrap_or(u32::MAX)),
                         selected,
                     ),
+                    AutomationDetailTab::SavedState => {
+                        UnderlineTabView::new(tab.label(), self.saved.count(), selected)
+                    }
                     AutomationDetailTab::Prompt if self.command().is_some() => {
                         UnderlineTabView::new(COMMAND_TAB, None, selected)
                     }
@@ -1860,7 +1934,7 @@ mod tests {
 
     const HOUR: i64 = 3_600_000;
 
-    fn screen(known: Option<AutomationListItem>) -> AutomationDetailScreen {
+    pub(super) fn screen(known: Option<AutomationListItem>) -> AutomationDetailScreen {
         let id = known
             .as_ref()
             .map_or_else(AutomationId::new_v7, |i| i.automation.id);
@@ -1869,7 +1943,7 @@ mod tests {
         screen
     }
 
-    fn view(screen: &AutomationDetailScreen) -> AutomationDetailView {
+    pub(super) fn view(screen: &AutomationDetailScreen) -> AutomationDetailView {
         let catalog = Catalog::default();
         screen.view(&Context {
             catalog: &catalog,
@@ -1901,6 +1975,10 @@ mod tests {
                 Effect::LoadAutomationWorktrees {
                     token: 1,
                     scope: Some(id)
+                },
+                Effect::LoadSavedState {
+                    automation_id: id,
+                    token: 1
                 },
             ]
         );
@@ -2484,6 +2562,29 @@ mod tests {
         let bar = view(&offline).toolbar;
         assert!(bar.secondary.iter().chain(&bar.more).all(|a| !a.enabled()));
         assert!(bar.primary.is_some_and(|p| !p.action.enabled()));
+    }
+
+    #[test]
+    fn the_pill_says_a_run_waits_its_turn_unless_another_is_going() {
+        let mut one = item("Held", NOW, true);
+        let id = one.automation.id;
+        let mut held = run(id, AutomationRunStatus::Queued, None);
+        held.queued_reason = Some("waiting for the run before it".to_owned());
+        one.last_run = Some(held);
+        let mut screen = screen(Some(one));
+        let shown = view(&screen);
+        assert_eq!(
+            shown.waiting_note.as_deref(),
+            Some("Waiting for the run before it.")
+        );
+        assert!(shown.meta.iter().any(|part| part.starts_with("Queued ")));
+        let pill = shown.next_run_pill;
+        assert_eq!(
+            (pill.text.as_str(), pill.tone),
+            ("Waiting its turn", Tone::Neutral)
+        );
+        screen.runs = vec![run(id, AutomationRunStatus::Running, None)];
+        assert_eq!(view(&screen).next_run_pill.text, "Running now");
     }
 
     #[test]

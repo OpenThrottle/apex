@@ -19,7 +19,7 @@ use ot_api::domain::{
 };
 use ot_chat::automation_worktrees::KeepPolicy;
 use ot_git::Git;
-use ot_store::{Change, EntityChanged, LimitResolution, StoreError};
+use ot_store::{Change, ChatStreamItem, EntityChanged, LimitResolution, StoreError};
 use tokio::sync::{broadcast, watch};
 
 use crate::Service;
@@ -109,6 +109,9 @@ pub(crate) struct SchedulerState {
     started: bool,
     /// Whether the commands an earlier `otd` left open were dealt with (`command_resume`).
     pub(crate) commands_recovered: bool,
+    /// Usage-limited runs' continuations that got a place under the overall limit and have not
+    /// started yet (`automation_queue`).
+    pub(crate) admitted_resumes: HashSet<AutomationRunId>,
     /// When what is past its time was last looked for (`command_cleanup`).
     pub(crate) expired_swept: Option<UnixMillis>,
 }
@@ -460,6 +463,7 @@ impl Service {
     pub(crate) async fn scheduler_loop(&self, mut shutdown: watch::Receiver<bool>) {
         let changed = self.automation_changed();
         let mut runs = self.store.subscribe_changes();
+        let mut chats = self.store.subscribe_chat_list();
         tracing::info!("scheduler started");
         while !*shutdown.borrow() {
             let now = self.now();
@@ -471,6 +475,7 @@ impl Service {
                 () = tokio::time::sleep(sleep) => {}
                 () = changed.notified() => {}
                 () = self.run_changed_with_others_waiting(&mut runs) => {}
+                () = self.chat_gave_up_its_place(&mut chats) => {}
                 _ = shutdown.changed() => {}
             }
         }
@@ -497,6 +502,31 @@ impl Service {
                 .waiting_automation_runs()
                 .await
                 .is_ok_and(|waiting| !waiting.is_empty())
+            {
+                return;
+            }
+        }
+    }
+
+    /// Return once a chat waits for the user while automation runs wait for the overall limit: the
+    /// run in it may have given up its place, and the run itself does not change.
+    async fn chat_gave_up_its_place(&self, chats: &mut broadcast::Receiver<ChatStreamItem>) {
+        loop {
+            match chats.recv().await {
+                Ok(ChatStreamItem::ListChanged(item)) if item.attention.is_waiting() => {}
+                Err(broadcast::error::RecvError::Lagged(_)) => {}
+                Ok(_) => continue,
+                Err(broadcast::error::RecvError::Closed) => return std::future::pending().await,
+            }
+            if self
+                .automation_limit()
+                .await
+                .is_ok_and(|limit| limit.is_some())
+                && self
+                    .store
+                    .waiting_automation_runs()
+                    .await
+                    .is_ok_and(|waiting| !waiting.is_empty())
             {
                 return;
             }

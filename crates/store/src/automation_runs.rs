@@ -521,7 +521,8 @@ pub(crate) async fn start_run_in(
     let now = UnixMillis::now();
     let at = now.0;
     let automation = sqlx::query_scalar!(
-        r#"UPDATE automation_runs SET status = 'RUNNING', started_at = ?2
+        r#"UPDATE automation_runs
+           SET status = 'RUNNING', started_at = ?2, waits_turn = 0
            WHERE turn_id = ?1 AND status = 'QUEUED'
            RETURNING automation_id AS "automation_id!""#,
         turn_id,
@@ -632,7 +633,7 @@ pub(crate) async fn settle_run_in(
     let automation = sqlx::query_scalar!(
         r#"UPDATE automation_runs
            SET status = ?2, outcome = ?3, usage_limit_window = ?4, usage_limit_resets_at = ?5,
-               finished_at = ?6, permission_denials = ?7, quiet = ?8
+               finished_at = ?6, permission_denials = ?7, quiet = ?8, waits_turn = 0
            WHERE turn_id = ?1 AND status IN ('QUEUED', 'RUNNING')
            RETURNING automation_id AS "automation_id!""#,
         turn_id,

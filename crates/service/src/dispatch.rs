@@ -1,5 +1,7 @@
 //! The worker's handler: routes each claimed job to the handler for its kind.
 
+use crate::Service;
+use crate::automation_queue::Resume;
 use crate::clone::{CloneRunner, REPOSITORY_CLONE};
 use crate::context_summary::ContextSummaries;
 use crate::model_fetch::{MODEL_FETCH, ModelFetchRunner};
@@ -18,6 +20,7 @@ use tokio_util::sync::CancellationToken;
 /// Dispatches on [`Job::kind`]. A kind nobody handles fails the job for good.
 #[derive(Debug)]
 pub(crate) struct Dispatch {
+    pub(crate) service: Service,
     pub(crate) plan_runs: PlanRunner,
     pub(crate) chats: ChatRunner,
     pub(crate) harvests: HarvestRunner,
@@ -36,7 +39,20 @@ impl Handler for Dispatch {
     async fn handle(&self, job: Job, cancel: CancellationToken) -> Result<(), HandlerError> {
         match job.kind.as_str() {
             PLAN_RUN => self.plan_runs.handle(job, cancel).await,
-            CHAT_TURN_JOB => self.chats.handle(job, cancel).await,
+            CHAT_TURN_JOB => {
+                // A usage-limited run that goes on waits its turn like any other start.
+                let admitted = match self.service.admit_resume(&job).await {
+                    Ok(Resume::Held) => return Ok(()),
+                    Ok(Resume::Goes(run)) => Some(run),
+                    Ok(Resume::NotOne) => None,
+                    Err(err) => return Err(HandlerError::retry(err.to_string())),
+                };
+                let handled = self.chats.handle(job, cancel).await;
+                if let Some(run) = admitted {
+                    self.service.forget_admitted(run);
+                }
+                handled
+            }
             LEDGER_HARVEST => self.harvests.handle(job, cancel).await,
             PR_WATCH => self.pr_watch.handle(job, cancel).await,
             WORKTREE_REAP => self.reaper.handle(job, cancel).await,

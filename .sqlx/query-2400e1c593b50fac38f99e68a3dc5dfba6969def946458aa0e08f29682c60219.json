@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id AS \"id!\", waits_turn AS \"held!: bool\" FROM automation_runs\n               WHERE turn_id = ?1 AND status = 'QUEUED' AND trigger = 'resume'",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_runs",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "held!: bool",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "automation_runs",
+            "name": "waits_turn"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "2400e1c593b50fac38f99e68a3dc5dfba6969def946458aa0e08f29682c60219"
+}

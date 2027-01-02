@@ -143,6 +143,7 @@ pub use host_notices::HostStopConfirmView;
 pub mod automation_detail;
 pub mod automation_editor;
 pub mod automation_item_picker;
+pub mod automation_limit;
 pub mod automation_runs;
 pub mod automation_worktrees;
 pub mod automations;
@@ -309,7 +310,8 @@ pub use automation_detail::{
     AutomationDetailInput, AutomationDetailScreen, AutomationDetailTab, AutomationDetailView,
     AutomationDetailWorktreeRowView, AutomationInspectorSectionView, AutomationMentionedFileView,
     AutomationPromptView, AutomationRunsEmptyView, AutomationRunsWarningView,
-    AutomationWorktreeConfirmView, AutomationWorktreesTabView,
+    AutomationSavedKeyView, AutomationSavedStateConfirmView, AutomationSavedStateView,
+    AutomationWorktreeConfirmView, AutomationWorktreesTabView, SavedStateInput,
 };
 pub use automation_detail::{
     CommandRunInput, CommandRunNoticeView, CommandRunThreadView, CommandRunView, CommandStepView,
@@ -332,6 +334,7 @@ pub use automation_editor::{
 pub use automation_item_picker::{
     AutomationItemInput, AutomationItemKind, AutomationItemPickerView, AutomationItemRowView,
 };
+pub use automation_limit::{AutomationLimitInput, AutomationLimitView};
 pub use automation_runs::{
     AutomationRunLinkView, AutomationRunRowView, AutomationRunsAboutView, AutomationRunsFilter,
     AutomationRunsInput, AutomationRunsSubject, AutomationRunsTagView, AutomationRunsView,

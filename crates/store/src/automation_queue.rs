@@ -8,10 +8,15 @@
 //! transaction as a fire's, filling in the waiting row instead of writing a new one. It runs with
 //! the automation's settings as they are at that moment. A command that was resumed or started over
 //! waits here too, with the folder it goes back to ([`Store::start_kept_command`]).
+//!
+//! The one waiting run that has a chat and a turn is the continuation of a usage-limited run, held
+//! back once its limit has reset ([`Store::hold_resume_run`]). It ends with its turn, so what
+//! settles or cancels the other waiting runs leaves it alone.
 
 use ot_api::domain::{
     Automation, AutomationId, AutomationRun, AutomationRunId, AutomationRunStatus,
-    AutomationRunTrigger, AutomationSpec, DeliveryOutcome, NewWebhookDelivery, UnixMillis,
+    AutomationRunTrigger, AutomationSpec, ChatId, ChatTurnId, DeliveryOutcome, NewWebhookDelivery,
+    UnixMillis,
 };
 use sqlx::SqliteConnection;
 
@@ -23,6 +28,7 @@ use crate::automation_runs::{
     RunInsert, advance_in, changed_in, fireable_in, get_run_in, insert_run_in,
 };
 use crate::automations::Writer;
+use crate::chats::insert_turn_job;
 use crate::events::record_change;
 use crate::webhooks::{DeliveryInsert, insert_delivery_in};
 use crate::{Change, EntityChanged, Store, StoreError};
@@ -54,6 +60,25 @@ pub struct AutomationLoad {
     pub going: u32,
     /// Runs waiting their turn.
     pub waiting: u32,
+}
+
+/// A run handed to its runner, `QUEUED` or `RUNNING`, from [`Store::going_automation_runs`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GoingRun {
+    pub run_id: AutomationRunId,
+    /// A prompt's chat.
+    pub chat_id: Option<ChatId>,
+    /// A usage-limited run's continuation that has not started: most of its time it only waits for
+    /// the limit to reset.
+    pub resumes_later: bool,
+}
+
+/// A usage-limited run's continuation that has not started, from [`Store::queued_resume`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct QueuedResume {
+    pub run_id: AutomationRunId,
+    /// It was held back ([`Store::hold_resume_run`]) and not released yet.
+    pub held: bool,
 }
 
 /// A waiting run about to start: what its row holds that the automation does not.
@@ -164,7 +189,7 @@ pub(crate) async fn cancel_waiting_in(
         "UPDATE automation_runs
          SET waits_turn = 0, waiting_prompt = NULL, queued_reason = NULL, status = 'CANCELLED',
              outcome = ?2, finished_at = ?3
-         WHERE automation_id = ?1 AND waits_turn = 1 AND status = 'QUEUED'",
+         WHERE automation_id = ?1 AND waits_turn = 1 AND status = 'QUEUED' AND turn_id IS NULL",
         automation_id,
         reason,
         at,
@@ -304,13 +329,143 @@ impl Store {
         })
     }
 
-    /// Every run waiting its turn, of every automation, oldest first.
+    /// Every run of any automation that is handed to its runner and has not ended, leaving out those
+    /// that wait their turn or on a question.
+    pub async fn going_automation_runs(&self) -> Result<Vec<GoingRun>, StoreError> {
+        let rows = sqlx::query!(
+            r#"SELECT id AS "id!", chat_id,
+                      (status = 'QUEUED' AND trigger = 'resume') AS "resumes_later!: bool"
+               FROM automation_runs
+               WHERE status IN ('QUEUED', 'RUNNING') AND waits_turn = 0"#,
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(GoingRun {
+                    run_id: row.id.parse().map_err(StoreError::corrupt)?,
+                    chat_id: row
+                        .chat_id
+                        .map(|id| id.parse())
+                        .transpose()
+                        .map_err(StoreError::corrupt)?,
+                    resumes_later: row.resumes_later,
+                })
+            })
+            .collect()
+    }
+
+    /// The continuation of a usage-limited run that `turn` would start, if it is one that has not.
+    pub async fn queued_resume(
+        &self,
+        turn: ChatTurnId,
+    ) -> Result<Option<QueuedResume>, StoreError> {
+        let turn = turn.to_string();
+        let row = sqlx::query!(
+            r#"SELECT id AS "id!", waits_turn AS "held!: bool" FROM automation_runs
+               WHERE turn_id = ?1 AND status = 'QUEUED' AND trigger = 'resume'"#,
+            turn,
+        )
+        .fetch_optional(&self.pool)
+        .await?;
+        row.map(|row| {
+            Ok(QueuedResume {
+                run_id: row.id.parse().map_err(StoreError::corrupt)?,
+                held: row.held,
+            })
+        })
+        .transpose()
+    }
+
+    /// Put the continuation of a usage-limited run in line although its limit has reset. Its turn
+    /// gets a new job that is never due, so the caller's own job for it may end; the chat still
+    /// reads as having a turn to come. `false` when it has started, settled or waits already.
+    pub async fn hold_resume_run(
+        &self,
+        run_id: AutomationRunId,
+        reason: &str,
+        now: UnixMillis,
+    ) -> Result<bool, StoreError> {
+        let id = run_id.to_string();
+        let mut tx = self.begin().await?;
+        let held = sqlx::query!(
+            r#"UPDATE automation_runs SET waits_turn = 1, queued_reason = ?2
+               WHERE id = ?1 AND waits_turn = 0 AND status = 'QUEUED' AND trigger = 'resume'
+                 AND turn_id IS NOT NULL AND chat_id IS NOT NULL
+               RETURNING automation_id AS "automation_id!", turn_id AS "turn_id!",
+                         chat_id AS "chat_id!""#,
+            id,
+            reason,
+        )
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some(held) = held else {
+            return Ok(false);
+        };
+        let never = Some(UnixMillis(i64::MAX));
+        let job = insert_turn_job(&mut tx, &held.chat_id, &held.turn_id, never)
+            .await?
+            .to_string();
+        sqlx::query!(
+            "UPDATE chat_turns SET job_id = ?2 WHERE id = ?1",
+            held.turn_id,
+            job,
+        )
+        .execute(&mut *tx)
+        .await?;
+        let change = changed_in(&mut tx, Some(held.automation_id), now).await?;
+        tx.commit().await?;
+        self.publish_changes(change);
+        Ok(true)
+    }
+
+    /// Let a run held by [`Store::hold_resume_run`] go: its turn's job is due now. `None` when it no
+    /// longer waits (cancelled first).
+    pub async fn release_resume_run(
+        &self,
+        run_id: AutomationRunId,
+        now: UnixMillis,
+    ) -> Result<Option<AutomationRun>, StoreError> {
+        let id = run_id.to_string();
+        let mut tx = self.begin().await?;
+        let released = sqlx::query!(
+            r#"UPDATE automation_runs SET waits_turn = 0, queued_reason = NULL
+               WHERE id = ?1 AND waits_turn = 1 AND status = 'QUEUED' AND turn_id IS NOT NULL
+               RETURNING automation_id AS "automation_id!", turn_id AS "turn_id!""#,
+            id,
+        )
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some(released) = released else {
+            return Ok(None);
+        };
+        // The job queue goes by the system's clock.
+        let due = UnixMillis::now().0;
+        sqlx::query!(
+            "UPDATE jobs SET run_after = ?2, updated_at = ?2
+             WHERE status = 'QUEUED' AND id = (SELECT job_id FROM chat_turns WHERE id = ?1)",
+            released.turn_id,
+            due,
+        )
+        .execute(&mut *tx)
+        .await?;
+        let run = get_run_in(&mut tx, &id).await?;
+        let change = changed_in(&mut tx, Some(released.automation_id), now).await?;
+        tx.commit().await?;
+        self.publish_changes(change);
+        self.wake_jobs();
+        Ok(run)
+    }
+
+    /// Every run waiting its turn, of every automation, oldest first. A usage-limited run's
+    /// continuation is as old as the moment it was to go on, not as its usage limit.
     pub async fn waiting_automation_runs(&self) -> Result<Vec<AutomationRun>, StoreError> {
         let mut conn = self.pool.acquire().await?;
         let ids = sqlx::query_scalar!(
             r#"SELECT id AS "id!" FROM automation_runs
                WHERE waits_turn = 1 AND status = 'QUEUED'
-               ORDER BY created_at, id"#,
+               ORDER BY CASE trigger WHEN 'resume' THEN MAX(created_at, scheduled_for)
+                                     ELSE created_at END, id"#,
         )
         .fetch_all(&mut *conn)
         .await?;
@@ -362,7 +517,7 @@ impl Store {
             r#"UPDATE automation_runs
                SET waits_turn = 0, waiting_prompt = NULL, queued_reason = NULL, status = ?2,
                    outcome = ?3, finished_at = ?4
-               WHERE id = ?1 AND waits_turn = 1 AND status = 'QUEUED'
+               WHERE id = ?1 AND waits_turn = 1 AND status = 'QUEUED' AND turn_id IS NULL
                RETURNING automation_id AS "automation_id!""#,
             id,
             status,

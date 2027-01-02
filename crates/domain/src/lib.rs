@@ -124,9 +124,10 @@ pub use automation::{
     ApprovalState, Automation, AutomationCreatedVia, AutomationDraft, AutomationParseError,
     AutomationRun, AutomationRunStatus, AutomationRunTrigger, AutomationSpec,
     DEFAULT_KEEP_WORKTREES, Destination, IntervalUnit, ItemAuthors, MAX_KEEP_DAYS,
-    MAX_KEEP_WORKTREES, MAX_REFUSED_COMMANDS, MAX_RUN_TAGS, MisfirePolicy, NewAutomation,
-    QUIET_PREAMBLE, QUIET_TOKEN, RunSubject, Weekday, WhenBusy, Workspace, WorktreeRepository,
-    WorktreeRequest, describe, describe_in_zone, reply_is_quiet,
+    MAX_KEEP_WORKTREES, MAX_REFUSED_COMMANDS, MAX_RUN_TAGS, MAX_STATE_KEY_CHARS, MAX_STATE_KEYS,
+    MAX_STATE_VALUE_BYTES, MisfirePolicy, NewAutomation, QUIET_PREAMBLE, QUIET_TOKEN, RunSubject,
+    Weekday, WhenBusy, Workspace, WorktreeRepository, WorktreeRequest, describe, describe_in_zone,
+    reply_is_quiet,
 };
 pub use automation::{
     DeliveryOutcome, NewWebhookDelivery, WEBHOOK_BODY_RETENTION_MILLIS, WEBHOOK_DEFAULT_PER_HOUR,
@@ -342,10 +343,10 @@ pub use setting_inspection::{
 };
 pub use settings::{
     DEFAULT_AGENT_NICENESS, DEFAULT_HOST_WEIGHT, DEFAULT_LOG_RETENTION_DAYS, DEFAULT_SHELL_ARGS,
-    FORGE_KINDS, HOST_WEIGHT_SELF, HostThresholds, MAX_AGENT_NICENESS, MAX_CAPTURE_RETENTION_DAYS,
-    MAX_HOST_WEIGHT, MAX_LOG_RETENTION_DAYS, ResolvedSetting, SettingError, SettingKey,
-    SettingType, allowed_sites, host_mappings, loop_slots, normalize_site, resolve_setting,
-    shell_args, site_allowed,
+    FORGE_KINDS, HOST_WEIGHT_SELF, HostThresholds, MAX_AGENT_NICENESS, MAX_AUTOMATION_SLOTS,
+    MAX_CAPTURE_RETENTION_DAYS, MAX_HOST_WEIGHT, MAX_LOG_RETENTION_DAYS, ResolvedSetting,
+    SettingError, SettingKey, SettingType, allowed_sites, automation_slots, host_mappings,
+    loop_slots, normalize_site, resolve_setting, shell_args, site_allowed,
 };
 pub use skill::{
     HiddenSkill, SKILL_NAME_MAX, SkillName, SkillNameError, SkillRepositoryOverride, SkillScope,

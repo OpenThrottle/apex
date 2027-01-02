@@ -632,6 +632,12 @@ pub enum Effect {
     },
     /// Read the "keep this Mac awake" setting.
     LoadKeepAwake,
+    /// Read how many automations may run at once (`automations.maxConcurrent`).
+    LoadAutomationLimit,
+    /// Set it, or clear it for no limit.
+    SaveAutomationLimit {
+        most: Option<u32>,
+    },
     /// Turn that setting on or off.
     SetKeepAwake {
         enabled: bool,
@@ -2365,6 +2371,23 @@ pub enum Effect {
     /// earlier follow; each change is a [`crate::automation_detail::Event::DeliveriesChanged`].
     SubscribeDeliveries {
         automation_id: AutomationId,
+    },
+    /// What an automation's scripts keep between runs, without the values (`automation.state.list`).
+    /// `token` is echoed, so that a late answer is dropped.
+    LoadSavedState {
+        automation_id: AutomationId,
+        token: u64,
+    },
+    /// One key's value (`automation.state.get`).
+    LoadSavedValue {
+        automation_id: AutomationId,
+        key: String,
+        token: u64,
+    },
+    /// Delete one key or all of them (`automation.state.delete`, `automation.state.clear`).
+    WriteSavedState {
+        automation_id: AutomationId,
+        write: crate::automation_detail::SavedStateWrite,
     },
     /// Create or update an automation (and, for an update, switch it on or off).
     SaveAutomation {

@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id AS \"id!\" FROM automation_runs\n               WHERE waits_turn = 1 AND status = 'QUEUED'\n               ORDER BY created_at, id",
+  "query": "SELECT id AS \"id!\" FROM automation_runs\n               WHERE waits_turn = 1 AND status = 'QUEUED'\n               ORDER BY CASE trigger WHEN 'resume' THEN MAX(created_at, scheduled_for)\n                                     ELSE created_at END, id",
   "describe": {
     "columns": [
       {
@@ -22,5 +22,5 @@
       false
     ]
   },
-  "hash": "eaa7cc7ebd1d15ebc7346e5b3e6ba207c7c9822e471380a035b06cd143220783"
+  "hash": "6af56c7be0ae70361c04472cef7bf1639d7afc27173439f9a7e6f016f14111c3"
 }

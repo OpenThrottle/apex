@@ -833,6 +833,10 @@ pub enum Intent {
     SetWakeForAutomations {
         enabled: bool,
     },
+    /// On settings › Automations: the limit on how many automations run at once.
+    AutomationLimit {
+        input: crate::automation_limit::AutomationLimitInput,
+    },
     /// On settings › General: turn "Keep this Mac awake" on or off.
     SetKeepAwake {
         enabled: bool,
@@ -6999,6 +7003,9 @@ impl App {
             Intent::SetWakeForAutomations { enabled } => self
                 .settings
                 .update(settings::Event::WakeTapped { enabled }),
+            Intent::AutomationLimit { input } => self.settings.update(
+                settings::Event::AutomationLimit(crate::automation_limit::Event::Input(input)),
+            ),
             Intent::SetKeepAwake { enabled } => self
                 .settings
                 .update(settings::Event::KeepAwakeTapped { enabled }),

@@ -73,6 +73,7 @@ impl ScopedPage {
             | SettingKey::TerminalShellArgs
             | SettingKey::TerminalOpenPagesIn
             | SettingKey::LoopsMaxConcurrent
+            | SettingKey::AutomationsMaxConcurrent
             | SettingKey::UpdatesTrack
             | SettingKey::UpdatesCheckAutomatically
             | SettingKey::AppWelcomeDone

@@ -55,6 +55,9 @@ impl Service {
         if key == SettingKey::LoopsMaxConcurrent {
             self.refresh_loop_slots().await;
         }
+        if key == SettingKey::AutomationsMaxConcurrent {
+            self.automation_limit_changed().await;
+        }
         if key == SettingKey::AgentsNiceness {
             self.refresh_agent_niceness().await;
         }

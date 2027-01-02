@@ -241,6 +241,7 @@ fn Switch(info: WorktreeFieldInfo, on: bool, onchange: EventHandler<bool>) -> El
 /// A row whose control the caller draws, for settings that are not worktree fields. `id` keeps its
 /// title and description ids unique; the title and description carry the same classes as every
 /// other row, "Reset" shows only when `onreset` is given, and an empty description is left out.
+/// `error` is drawn under the description, with the id `{id}-error`.
 /// `sub` indents it under the row above, for a setting that only matters when that one is on.
 #[component]
 pub fn PlainRow(
@@ -249,6 +250,7 @@ pub fn PlainRow(
     description: String,
     #[props(default)] reset_label: Option<String>,
     #[props(default)] onreset: Option<EventHandler<()>>,
+    #[props(default)] error: Option<String>,
     #[props(default)] sub: bool,
     children: Element,
 ) -> Element {
@@ -272,6 +274,9 @@ pub fn PlainRow(
                             "{reset_label}"
                         }
                     }
+                }
+                if let Some(error) = &error {
+                    div { id: "{id}-error", class: "ws-error", role: "alert", "{error}" }
                 }
             }
             div { class: "ws-row-control", {children} }

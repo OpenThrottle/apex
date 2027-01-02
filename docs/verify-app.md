@@ -648,6 +648,14 @@ Some of the scenarios (`cargo xtask verify-app list` prints all of them):
   another repository (`issueopen:<n>`, `propen:<n>`) without any, then the failing check on the
   open page and in the list, after the sandbox's daemon came back signed out of the forge.
 - `automation-item-runs-phone`: the same in a paired client at 390 × 844, without the failing check.
+- `automation-limit`: two automations due together (`{limitruns}` makes them, and sets the overall limit to 1 with
+  `ot settings`): why the second waits, in the list and on its page, then Settings › Automations' Run at most N
+  automations at once: a count refused, one saved (`automationlimit:<text>`), and the switch (`automationlimit:<on|off>`).
+- `automation-limit-phone`: why it waits, in a paired client at 390 × 844.
+- `automation-saved-state`: an automation with three saved keys (`{savedstate}` makes it), whose script uses `ot state`: its Saved state tab
+  (`schedtab:state`), a value holding HTML shown as text (`schedstate:open=<n>`), a value and the list changing while a run
+  writes, one key deleted (`schedstate:delete=<n>`), then Clear all (`schedstate:<clear|confirm|cancel>`) and the tab gone.
+- `automation-saved-state-phone`: the same in a paired client at 390 × 844, which only views it.
 - `automation-command-approval`: a command automation an agent made (`{agentautomation}` makes it through `ot-mcp`): its page
   with the whole command, the folder, the trigger and what approving does not cover, its Command tab
   (`schedtab:prompt`), then approved (`schedapprove:now`).

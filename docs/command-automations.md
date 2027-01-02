@@ -1,9 +1,10 @@
 # Automations that run a command
 
 An automation can run a command instead of sending a prompt to an agent: any program or script, in any
-language, on a timer, from a webhook, on a new issue or pull request, or by hand. Two `ot` commands work
-in every script: `ot step` saves what is finished, so a run that was cut off can go on, and `ot ask`
-waits for a person's answer. Plan `735b50a9` holds the decisions behind this.
+language, on a timer, from a webhook, on a new issue or pull request, or by hand. Three `ot` commands work
+in every script: `ot step` saves what is finished, so a run that was cut off can go on, `ot ask`
+waits for a person's answer, and `ot state` remembers something for the next run. Plans `735b50a9` and
+`01a2cfe3` hold the decisions behind this.
 
 ## A first example
 
@@ -47,11 +48,17 @@ Without that, the `build` step would come back with another command, which stops
 - When the command exits, whatever it left running in its process group is stopped.
 - The environment is a short list, not everything your terminal has. `PATH` is your login shell's.
   A script can load anything else it needs.
-- `ot` must be a version that has `ot step` and `ot ask`. An older `ot` that comes first on your `PATH`
+- `ot` must be a version that has `ot step`, `ot ask` and `ot state`. An older `ot` that comes first on your `PATH`
   fails with an unknown command.
 
 **When already running** says what a fire does while a run is still going: skip it, queue it (100 at
 most), or run up to a number at once, which needs a new worktree for each run.
+
+**Run at most N automations at once** in Settings › Automations limits the runs of all automations together,
+prompts too (1 to 20, off at first). `ot settings set automations.maxConcurrent 1` does the same, and
+`ot settings clear automations.maxConcurrent` turns it off. A run over the limit
+waits, oldest first, also when its automation is set to skip, and **Run now** ignores the limit. A run that
+waits on `ot ask` gives up its place and goes on as soon as it is answered.
 
 ## The event file
 
@@ -201,6 +208,69 @@ Standard error only goes to the log.
 | 125 | `ot step` itself failed: `otd` did not answer, or a step of that name is still running |
 | 126, 127 | the command could not be started, or there is none |
 
+## `ot state`
+
+```bash
+ot state get <key> [--default <value>]
+ot state set <key> <value>          # or `-` to read the value from standard input
+ot state delete <key>
+ot state list                       # each key, its size in bytes and when it was set
+```
+
+It keeps text from one run to the next, which a file cannot do when each run has a new worktree. Each
+automation has its own state, and no other sees it.
+
+| | `ot step` | `ot state` |
+| --- | --- | --- |
+| Lasts | for one run, through each Resume | across runs, until the automation is deleted |
+| Start over | begins with nothing finished | keeps it |
+| Use it for | work that must not happen twice in a run | what the next run has to know: a cursor, the last result |
+
+`new-commits.sh` reports only the commits since the last run. Its cursor is the last commit it reported:
+
+<!-- example: new-commits.sh -->
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+
+head=$(ot step head -- git rev-parse HEAD)
+since=$(ot step since -- ot state get cursor --default "")
+if [ "$since" = "$head" ]; then
+  echo "Nothing new since $since"
+  exit 0
+fi
+ot step report -- ./report.sh "$since" "$head"
+ot step save -- ot state set cursor "$head"
+```
+
+Reading the cursor is a step because a resumed run starts again from the top: without it, a run that was cut
+off after it saved the cursor would read its own new value. The cursor is saved last, so a run that
+fails before that leaves it alone and the next run tries again.
+
+- **Limits.** Up to 100 keys for each automation, each of 1 to 100 letters, digits and `. _ - : /`, and up to
+  64 KB of UTF-8 text for each value. Anything over that is refused and changes nothing.
+- **Values come back exactly as they were set**, with no newline added. Pass one that may be `-` or start with
+  a dash through standard input: `printf %s "$value" | ot state set <key> -`.
+- **A resumed run repeats `ot state set`** and `ot state delete`, unless they are in a step.
+- **Two runs at once can overwrite each other's value.** There is no lock: when both read a number, add one and
+  save it, one of the two is lost. Leave **When already running** at skip or queue for a script that
+  changes what it read, or give each run a key of its own.
+- **Do not keep secrets in it.** It is stored unencrypted.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | done. Deleting a key that is not there is no error |
+| 1 | `get`: there is no such key and no `--default`. Nothing is printed |
+| 2 | wrong arguments |
+| 125 | `ot state` itself failed: `otd` did not answer, or it refused the key, the value or the caller |
+
+With `set -e`, a `get` of a missing key ends the script, so give it a `--default`.
+
+In the app, **Saved state** on the automation's page lists the keys once there are any, and shows a value
+when you open it. There you can delete a key or clear them all; a paired phone only shows them. Outside a run
+name the automation: `ot state list --automation "Nightly build"`. Agents can neither read nor change it.
+A duplicated automation starts with none.
+
 ## `ot ask`
 
 ```bash
@@ -334,7 +404,8 @@ mark the run as interrupted (the default), or resume it, at most 3 times. Nothin
 
 `ot automation list`, `run`, `runs`, `show`, `log -f`, `cancel`, `resume`, `start-over`, `questions` and
 `answer` manage automations and runs. Outside a run `ot step` just runs its command and saves nothing, and
-`ot ask` asks in the terminal, and `ot run subject` and `ot run tag` do nothing, so you can try a script by hand first. `OT_EVENT_FILE` is not set then:
+`ot ask` asks in the terminal, and `ot run subject` and `ot run tag` do nothing, so you can try a script by hand first.
+`ot state` needs `--automation <name>` there, and then works on that automation's real state. `OT_EVENT_FILE` is not set then:
 point it at a sample file.
 
 ## Safety
@@ -356,6 +427,6 @@ point it at a sample file.
   clock, never one that a webhook, an issue or a pull request starts, and it does nothing until you approve
   it. Changing the command, the trigger or the folder asks again. Editing a script the command calls does
   not.
-- **Output is stored unencrypted**, readable only by your user account: the log, each step's output and
-  the event file. Do not print secrets. Logs, steps and questions are deleted 30 days after the run
-  ended.
+- **Output and saved state are stored unencrypted**, readable only by your user account: the log, each step's
+  output, the event file and what `ot state` keeps. Do not print or save secrets. Logs, steps and questions are
+  deleted 30 days after the run ended, saved state only with its automation.

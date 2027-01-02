@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "UPDATE automation_runs SET status = 'RUNNING', started_at = ?2\n           WHERE turn_id = ?1 AND status = 'QUEUED'\n           RETURNING automation_id AS \"automation_id!\"",
+  "query": "UPDATE automation_runs\n           SET status = 'RUNNING', started_at = ?2, waits_turn = 0\n           WHERE turn_id = ?1 AND status = 'QUEUED'\n           RETURNING automation_id AS \"automation_id!\"",
   "describe": {
     "columns": [
       {
@@ -22,5 +22,5 @@
       false
     ]
   },
-  "hash": "db8f412310906843d16767d5060dd80893140ef60240efe66751f9f5642ebc7c"
+  "hash": "ca0c1630ec3355fab8d90bd5e7916b4fafc8ed9a9ec602e92135fb1e62a4ada5"
 }

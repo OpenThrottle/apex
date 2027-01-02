@@ -1,5 +1,5 @@
 //! One automation's detail (artboard 2): the breadcrumb header rides in the shell's route toolbar;
-//! here are the title block, the Runs / Prompt / Worktrees tabs, and the inspector with the
+//! here are the title block, the Runs / Prompt / Worktrees / Saved state tabs, and the inspector with the
 //! Enabled switch and the Next runs, Where it runs, Agent and Options sections. Every label, flag
 //! and reason comes from the model; nothing here decides anything.
 
@@ -7,7 +7,8 @@ use dioxus::prelude::*;
 use ot_app_core::{
     AutomationDetailInput, AutomationDetailTab, AutomationDetailView,
     AutomationDetailWorktreeRowView, AutomationPromptView, AutomationRunsWarningView,
-    AutomationWorktreesTabView, Intent, Tone, ToolbarActionView,
+    AutomationSavedKeyView, AutomationSavedStateView, AutomationWorktreesTabView, Intent,
+    SavedStateInput, Tone, ToolbarActionView,
 };
 
 use crate::automation_runs::RunsTable;
@@ -45,7 +46,8 @@ pub fn AutomationDetailScreen(view: AutomationDetailView) -> Element {
                     label: "Automation sections",
                     tabs: view.tabs.clone(),
                     onpick: move |index: usize| {
-                        // The tabs shown are a subset of ALL (Deliveries is a webhook's only).
+                        // The tabs shown are a subset of ALL: Deliveries is a webhook's only, and
+                        // Saved state is there while there is some.
                         if let Some(tab) = tab_labels
                             .get(index)
                             .and_then(|label| AutomationDetailTab::of_label(label))
@@ -69,6 +71,11 @@ pub fn AutomationDetailScreen(view: AutomationDetailView) -> Element {
                     AutomationDetailTab::Deliveries => rsx! {
                         if let Some(tab) = view.deliveries_tab.clone() {
                             crate::automation_webhook::DeliveriesTab { tab }
+                        }
+                    },
+                    AutomationDetailTab::SavedState => rsx! {
+                        if let Some(tab) = view.saved_state_tab.clone() {
+                            SavedStateTab { tab }
                         }
                     },
                 }
@@ -376,14 +383,115 @@ fn WorktreeRow(row: AutomationDetailWorktreeRowView) -> Element {
     }
 }
 
+/// The Saved state tab: what the scripts keep between runs, each key opening to its value.
+#[component]
+fn SavedStateTab(tab: AutomationSavedStateView) -> Element {
+    rsx! {
+        section { class: "sched-wt-head", aria_label: "Saved state",
+            div { class: "sched-wt-head-text",
+                div { class: "sched-wt-summary", "{tab.summary}" }
+                div { class: "caption muted", "{tab.note}" }
+            }
+            if let Some(clear) = tab.clear.clone() {
+                TabAction { class: "sched-state-clear", action: clear }
+            }
+        }
+        ul { class: "sched-runs sched-state",
+            for row in tab.rows.iter() {
+                SavedKeyRow { key: "{row.key}", row: row.clone() }
+            }
+        }
+        if let Some(confirm) = tab.confirm.clone() {
+            Modal {
+                title: confirm.title.clone(),
+                small: true,
+                onclose: {
+                    let cancel = confirm.cancel.intent.clone();
+                    move |()| send(cancel.clone())
+                },
+                footer: rsx! {
+                    button {
+                        class: "btn sched-state-cancel",
+                        "data-slot": "button",
+                        onclick: {
+                            let cancel = confirm.cancel.intent.clone();
+                            move |_| send(cancel.clone())
+                        },
+                        "{confirm.cancel.label}"
+                    }
+                    button {
+                        class: "btn danger sched-state-confirm",
+                        "data-slot": "button",
+                        onclick: {
+                            let clear = confirm.confirm.intent.clone();
+                            move |_| send(clear.clone())
+                        },
+                        "{confirm.confirm.label}"
+                    }
+                },
+                p { class: "para", "{confirm.message}" }
+            }
+        }
+    }
+}
+
+/// One key. Its value is a text node, so what a script saved is never read as markup.
+#[component]
+fn SavedKeyRow(row: AutomationSavedKeyView) -> Element {
+    let key = row.key.clone();
+    rsx! {
+        li { class: "crun-item",
+            div { class: "sched-state-row",
+                button {
+                    r#type: "button",
+                    class: "crun-row sched-state-open",
+                    aria_expanded: "{row.open}",
+                    "data-tip": if row.open { "Hide its value" } else { "Show its value" },
+                    onclick: move |_| send(Intent::AutomationDetail {
+                        input: AutomationDetailInput::SavedState {
+                            input: SavedStateInput::Toggle { key: key.clone() },
+                        },
+                    }),
+                    span { class: "sched-state-key mono", title: "{row.key}", "{row.key}" }
+                    span { class: "caption muted num", "{row.size_label}" }
+                    span { class: "caption muted sched-state-when", "{row.changed_label}" }
+                }
+                if let Some(delete) = row.delete.clone() {
+                    TabAction {
+                        class: "sched-state-delete",
+                        label: "Delete {row.key}",
+                        action: delete,
+                    }
+                }
+            }
+            if row.open {
+                div { class: "crun-output",
+                    if let Some(note) = &row.value_note {
+                        div { class: "caption muted", "{note}" }
+                    }
+                    if let Some(value) = &row.value {
+                        pre { class: "wh-prompt selectable", "{value}" }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// A plain button for a model action, disabled with its reason as the tooltip.
 #[component]
-fn TabAction(action: ToolbarActionView) -> Element {
+fn TabAction(
+    action: ToolbarActionView,
+    #[props(default)] class: &'static str,
+    /// Its accessible name, when the words on it do not say enough.
+    label: Option<String>,
+) -> Element {
     let intent = action.intent.clone();
     rsx! {
         button {
-            class: "btn toolbar-btn",
+            class: "btn toolbar-btn {class}",
             "data-slot": "button",
+            aria_label: label,
             disabled: !action.enabled(),
             "data-tip": action.disabled_reason.clone().unwrap_or_default(),
             onclick: move |_| send(intent.clone()),

@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE automation_runs SET waits_turn = 1, queued_reason = ?2\n               WHERE id = ?1 AND waits_turn = 0 AND status = 'QUEUED' AND trigger = 'resume'\n                 AND turn_id IS NOT NULL AND chat_id IS NOT NULL\n               RETURNING automation_id AS \"automation_id!\", turn_id AS \"turn_id!\",\n                         chat_id AS \"chat_id!\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "automation_id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_runs",
+            "name": "automation_id"
+          }
+        }
+      },
+      {
+        "name": "turn_id!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_runs",
+            "name": "turn_id"
+          }
+        }
+      },
+      {
+        "name": "chat_id!",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "automation_runs",
+            "name": "chat_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "37cca8aa82fc316a05dd4859544767b616fccc0724a47afb66acb9907bc9279e"
+}

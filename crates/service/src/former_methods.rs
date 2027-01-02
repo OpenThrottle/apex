@@ -138,7 +138,16 @@ mod tests {
 
     /// The names of the previous version, so that none was renamed without an answer here.
     /// Methods made after the rename: no client ever called them by another name.
-    const NEWER: &[&str] = &["itemSource", "runTags", "testItem"];
+    const NEWER: &[&str] = &[
+        "itemSource",
+        "runTags",
+        "state.clear",
+        "state.delete",
+        "state.get",
+        "state.list",
+        "state.set",
+        "testItem",
+    ];
 
     #[tokio::test]
     async fn every_automation_method_has_its_former_name_answered() -> anyhow::Result<()> {

@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT MIN(at) AS \"at: i64\" FROM (\n                   SELECT next_fire_at AS at FROM automations\n                   WHERE enabled = 1 AND approval_state = 'approved' AND deleted_at IS NULL\n                     AND next_fire_at IS NOT NULL\n                   UNION ALL\n                   SELECT j.run_after AS at FROM automation_runs r\n                   JOIN jobs j ON j.kind = 'chat_turn' AND j.status = 'QUEUED'\n                              AND json_extract(j.payload, '$.turnId') = r.turn_id\n                   WHERE r.status = 'QUEUED' AND r.trigger = 'resume' AND r.waits_turn = 0\n               ) WHERE at > ?1",
+  "describe": {
+    "columns": [
+      {
+        "name": "at: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "fae91074ba15edc835b773086c4e510b48b549a426766c964c7705b08a9dc2a9"
+}

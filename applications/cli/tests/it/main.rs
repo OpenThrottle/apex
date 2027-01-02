@@ -11,6 +11,7 @@ mod hook;
 mod loop_cmd;
 mod run_labels;
 mod skill_usage;
+mod state;
 mod step;
 mod terminal_pages;
 mod triage;

@@ -767,6 +767,8 @@ pub enum Event {
     /// Something in the automation-run worktrees list under it.
     AutomationWorktrees(automation_worktrees::Event),
     Storage(crate::storage::Event),
+    /// How many automations may run at once (Automations page).
+    AutomationLimit(crate::automation_limit::Event),
     Updates(crate::updates::Event),
     /// Something in the MCP servers section.
     Mcp(mcp_settings::Event),
@@ -1426,6 +1428,8 @@ pub struct SettingsView {
     pub webhook_relay: Option<WebhookRelayView>,
     /// Waking the Mac for scheduled runs. `None` on a phone, which cannot change it.
     pub wake: Option<WakeView>,
+    /// How many automations may run at once. `None` on a phone, which cannot change it.
+    pub automation_limit: Option<crate::automation_limit::AutomationLimitView>,
     /// Keeping the Mac awake while otd runs. `None` on a phone, which cannot change it.
     pub keep_awake: Option<KeepAwakeView>,
     /// otd's macOS permissions. `None` on a phone, which cannot ask for them.
@@ -1657,6 +1661,7 @@ pub struct SettingsScreen {
     terminal: TerminalSettings,
     automation_worktrees: AutomationWorktrees,
     storage: crate::storage::Storage,
+    automation_limit: crate::automation_limit::AutomationLimit,
     updates: crate::updates::Updates,
     mcp: McpSettings,
     textgen: TextGenSettings,
@@ -1769,6 +1774,7 @@ impl SettingsScreen {
             terminal: TerminalSettings::new(),
             automation_worktrees: AutomationWorktrees::new(),
             storage: crate::storage::Storage::new(),
+            automation_limit: crate::automation_limit::AutomationLimit::default(),
             updates: crate::updates::Updates::new(),
             mcp: McpSettings::new(),
             textgen: TextGenSettings::new(),
@@ -2184,6 +2190,7 @@ impl SettingsScreen {
         self.terminal.set_online(online);
         self.automation_worktrees.set_online(online);
         self.storage.set_online(online);
+        self.automation_limit.set_online(online);
         self.updates.set_online(online);
         self.textgen.set_online(online);
         self.local_models.set_online(online);
@@ -3267,6 +3274,7 @@ impl SettingsScreen {
             Event::Terminal(event) => self.terminal.update(event),
             Event::AutomationWorktrees(event) => self.automation_worktrees.update(event),
             Event::Storage(event) => self.storage.update(event),
+            Event::AutomationLimit(event) => self.automation_limit.update(event),
             Event::Updates(event) => self.updates.update(event),
             Event::TextGen(event) => self.textgen.update(event),
             Event::LocalModels(event) => self.local_models.update(event),
@@ -3546,6 +3554,10 @@ impl SettingsScreen {
                 let mut effects = Vec::new();
                 if self.pairing_unavailable.is_none() {
                     effects.push(Effect::LoadWake);
+                    effects.extend(
+                        self.automation_limit
+                            .update(crate::automation_limit::Event::Opened),
+                    );
                     effects.push(Effect::LoadWebhookRelay);
                 }
                 effects.extend(
@@ -4184,6 +4196,7 @@ impl SettingsScreen {
             terminal: self.terminal.view(),
             automation_worktrees: self.automation_worktrees.view(),
             storage: self.storage.view(!self.is_remote()),
+            automation_limit: (!self.is_remote()).then(|| self.automation_limit.view()),
             updates: self.updates.view(),
             mcp: self.mcp.view(),
             dictation: dictation_settings::view(
@@ -4483,6 +4496,7 @@ mod tests {
             open(&mut screen, SettingsPage::Automations),
             [
                 Effect::LoadWake,
+                Effect::LoadAutomationLimit,
                 Effect::LoadWebhookRelay,
                 Effect::LoadAutomationWorktrees {
                     token: 1,

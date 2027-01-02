@@ -128,6 +128,7 @@ pub use ot_api::{
     fingerprint_of, http_host_port, id_resolve_limit, item_resolve_ids, normalize_fingerprint,
     parse_bind, plan_page_limit, skill_calls_limit, summarize_automation_worktrees,
 };
+pub use ot_api::{AutomationStateEntry, AutomationStateOf, SavedValue};
 pub use ot_api::{
     COMMAND_LOG_PAGE_DEFAULT, COMMAND_LOG_PAGE_MAX, CommandLogEvent, CommandLogPage,
     CommandRunDetail, CommandRunEvent, CommandStepItem, CommandStepOutput, CommandStepState,

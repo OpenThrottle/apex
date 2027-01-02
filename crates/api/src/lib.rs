@@ -10,6 +10,7 @@
 mod actions;
 mod agent_client;
 mod attachment;
+mod automation_state;
 mod automation_worktrees;
 mod automations;
 mod browser;
@@ -132,6 +133,7 @@ pub use actions::{
     TerminalExit, TerminalForeground, TerminalId, TerminalKind, TerminalOutput, TerminalScreenText,
     TerminalSearchMatch, TerminalSearchResult, TerminalStatus, TerminalSummary, TerminalUrlTarget,
 };
+pub use automation_state::{AutomationStateEntry, AutomationStateOf, SavedValue};
 pub use automation_worktrees::{
     AutomationWorktree, AutomationWorktreeSize, AutomationWorktreeState, AutomationWorktreeSummary,
     KeptWorktree, PrunedBranch, RemovedAutomationWorktree, WorktreeRemoval,
@@ -5583,6 +5585,43 @@ pub trait OtApi {
         tags: Vec<String>,
         remove: bool,
     ) -> RpcResult<AutomationRun>;
+
+    /// `ot state get`: the value an automation's scripts saved under `key` (plan 01a2cfe3, B4), null when
+    /// there is none. Refused to an agent.
+    #[method(name = "automation.state.get", param_kind = map)]
+    async fn automation_state_get(
+        &self,
+        of: AutomationStateOf,
+        key: String,
+    ) -> RpcResult<Option<SavedValue>>;
+
+    /// What an automation's scripts saved, by key and without the values. `automation.subscribeList`
+    /// tells of its automation when it changes. Refused to an agent.
+    #[method(name = "automation.state.list", param_kind = map)]
+    async fn automation_state_list(
+        &self,
+        of: AutomationStateOf,
+    ) -> RpcResult<Vec<AutomationStateEntry>>;
+
+    /// `ot state set`: save `value` under `key`, in place of what was there. Refused past
+    /// [`MAX_STATE_KEYS`](domain::MAX_STATE_KEYS) keys or
+    /// [`MAX_STATE_VALUE_BYTES`](domain::MAX_STATE_VALUE_BYTES), and for a key that may not be one;
+    /// then nothing changes. Kept unencrypted until the automation is deleted. Local clients only.
+    #[method(name = "automation.state.set", param_kind = map)]
+    async fn automation_state_set(
+        &self,
+        of: AutomationStateOf,
+        key: String,
+        value: SavedValue,
+    ) -> RpcResult<()>;
+
+    /// `ot state delete`: forget one key. One that is not there is no error. Local clients only.
+    #[method(name = "automation.state.delete", param_kind = map)]
+    async fn automation_state_delete(&self, of: AutomationStateOf, key: String) -> RpcResult<()>;
+
+    /// Forget everything an automation's scripts saved. Local clients only.
+    #[method(name = "automation.state.clear", param_kind = map)]
+    async fn automation_state_clear(&self, id: AutomationId) -> RpcResult<()>;
 
     /// The chats a command run's script started, and those their agents delegated, oldest first
     /// (plan 735b50a9, C11). `chat.list` leaves them out unless they need the user.

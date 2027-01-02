@@ -70,6 +70,7 @@ mod automation_own_work;
 mod automation_queue;
 mod automation_run_labels;
 mod automation_runs;
+mod automation_state;
 mod automations;
 mod loops;
 mod mcp;
@@ -127,7 +128,7 @@ pub use automation_items::{
     AutomationItem, ItemFire, ItemWatch, SeenItem, WatchFailure, WatchProgress,
 };
 pub use automation_own_work::{ItemTrace, WorkedIn};
-pub use automation_queue::{AutomationLoad, WaitingFire};
+pub use automation_queue::{AutomationLoad, GoingRun, QueuedResume, WaitingFire};
 pub use automation_runs::{
     AutomationRunPageKey, AutomationRunsPage, FiredRun, LimitResolution, RunsWhere,
 };
